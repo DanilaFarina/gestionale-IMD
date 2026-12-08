@@ -1,12 +1,12 @@
-# Google Calendar sync for quotes (options and confirmed events)
+# Google Calendar sync for pending quotes
 
-As soon as a quote has an event date, an event is created automatically in the Google Calendar of **italianmusicdesigner@gmail.com** on that date:
+An event is created automatically in the Google Calendar of **italianmusicdesigner@gmail.com** only while a quote is pending and has an event date:
 
 - **Pending** quote ("In attesa"): the title starts with **`Opz.`**, meaning the date is on hold. Example: `Opz. IMD MAT Rossi`.
-- **Approved** quote ("Approvato"): the prefix is removed. Example: `IMD MAT Rossi`.
+- **Approved** quote ("Approvato"): no calendar event is created, updated, or deleted. If an `Opz.` event already exists, it is left unchanged.
 - All versions archived or deleted: the event is removed.
 
-There is **one event per event**: all versions of the same quote (same `_quoteGroupId`) share a single calendar event. The event shows the approved version, or else the latest pending one, just like the dashboard row. When a quote changes, the event is kept up to date.
+There is **one event per event**: all versions of the same quote (same `_quoteGroupId`) share a single calendar event. The event reflects pending quotes; confirming a quote does not create or alter a calendar event.
 
 > **Who does what**
 > - **Giovanni** (calendar owner): only step 2, sharing the calendar. It takes about 2 minutes.
@@ -31,8 +31,9 @@ There is **one event per event**: all versions of the same quote (same `_quoteGr
                                         Edge Function "sync-calendar"
                                            │ 1. re-reads all versions of the event from the DB
                                            │ 2. picks the representative version and builds the
-                                           │    event ("Opz." prefix unless approved)
-                                           │ 3. creates/updates/deletes  ──────────▶  Calendar API
+                                           │    pending event with "Opz."
+                                           │    skips approved groups
+                                           │ 3. creates/updates/deletes pending events ─▶ Calendar API
                                            │                                          (service account,
                                            │ 4. writes back google_event_id,           calendar shared
                                            ▼    calendar_synced_at, calendar_sync_error   with it)
@@ -43,26 +44,27 @@ Design choices:
 
 - **The work happens on the server, not in the browser.** Nobody has to log in to Google, no token expires on the client, the sync works whichever user approves, and the Google credentials never reach the public site.
 - **A service account writes to Giovanni's calendar.** The calendar is shared with a "robot" Google account that only has permission to edit events. No password or OAuth login of Giovanni's is stored anywhere.
-- **The event ID is derived from the event group ID** (`imd` + hex of the `_quoteGroupId`, or of the quote ID for quotes without a group). All versions of the same event always map to the same Google event, so repeated or concurrent calls can't create duplicates. Moving from "Opz." to approved, or switching the approved version, is just an update of the same event.
-- **The function always re-reads the whole group** instead of trusting the trigger payload. Whatever order the calls arrive in, the calendar ends up matching the current state of the database.
-- **Approving happens in one database transaction** (the `approve_quote` RPC, step 7c). Putting the old version back to pending and approving the new one is a single write, so the calendar never briefly sees the event as "no version approved".
+- **The event ID is derived from the event group ID** (`imd` + hex of the `_quoteGroupId`, or of the quote ID for quotes without a group). All versions of the same event always map to the same Google event, so repeated or concurrent calls can't create duplicates. Confirmed quotes are ignored by calendar sync.
+- **The function always re-reads the whole group** instead of trusting the trigger payload. Pending groups are synced from the current database state; approved groups are skipped without calendar operations.
+- **Approving happens in one database transaction** (the `approve_quote` RPC, step 7c). The calendar sync sees the final approved status and skips the group.
 
 ### Defaults built into this guide (easy to change in step 5)
 
 | Topic | Behaviour |
 |---|---|
-| Title | Pending: `Opz. IMD {sigla tipo} {cliente}`. Approved: the same without `Opz.`. The venue is not in the title (it is in the event's Location field). Type codes: Matrimonio `MAT`, Aziendale `AZI`, Compleanno `COM`, Capodanno `CAP`, Concerto `CON`, Contratto `CTR`; any other type uses its first 3 letters in capitals (`EVENT_TYPE_CODES` in `buildEvent`). |
-| Which version is shown | The approved one (if there are several, the one with a contract), otherwise the latest pending version. Archived versions are ignored. Same rule as `pickGroupRepresentative` in the app. |
+| Title | Pending only: `Opz. IMD {sigla tipo} {cliente}`. The venue is not in the title (it is in the event's Location field). Type codes: Matrimonio `MAT`, Aziendale `AZI`, Compleanno `COM`, Capodanno `CAP`, Concerto `CON`, Contratto `CTR`; any other type uses its first 3 letters in capitals (`EVENT_TYPE_CODES` in `buildEvent`). |
+| Which version is shown | The latest pending version when the group is pending. When the representative is confirmed, the last calendar contents stay unchanged. Archived versions are ignored unless all versions are archived, in which case the event is removed. |
 | Date | The contract's `dataEvento` if it can be parsed, otherwise the quote's `date` |
 | Time | Start = setup start (if enabled) or the first moment's start. End = the last moment's end. Crossing midnight is handled. No times at all → all-day event. Only a start time → 3 hours by default. |
 | Time zone | `Europe/Rome` |
 | Place | `{nomeLocation}, {address}` (contract values take priority) |
 | Description | `Frontman`, then `Formazione` (one line per musician, "Nome – Strumento", from the "Formazione" section of the quote form), then `Programma` with times. Nothing else: no prices, status or links. Sections with no data are left out. |
 | New quote saved with a date | `Opz.` event created right away (autosave included) |
-| Approve | Same event, prefix removed |
-| Un-approve ("Annulla approvazione") | Same event, back to `Opz.` |
-| Approving another version of the same event | Same event, updated with that version's data |
-| All versions archived or deleted, or the date changed to "Da definire" | The event is **deleted** |
+| Approve | No calendar operation; an existing event is left unchanged |
+| Un-approve ("Annulla approvazione") | Pending status syncs; the event is created or updated as `Opz.` |
+| Approving another version of the same event | No calendar operation; the existing event is left unchanged |
+| All versions archived or deleted | The event is **deleted** |
+| A pending group's date changes to "Da definire" | The event is **deleted** |
 | Events edited by hand in Google Calendar | Overwritten at the next sync. The app is the source of truth. |
 | Quotes already present when sync is enabled | Not synced, including when edited or when a new version is added to their group |
 
@@ -168,7 +170,7 @@ Replace `supabase/functions/sync-calendar/index.ts` with:
 
 ```ts
 // Sincronizza gli eventi (gruppi di preventivi) con Google Calendar:
-// in attesa → "Opz. IMD {sigla tipo} {cliente}", approvato → stesso titolo senza "Opz.", tutto archiviato/eliminato → evento rimosso.
+// in attesa → "Opz. IMD {sigla tipo} {cliente}", approvato → nessuna operazione, tutto archiviato/eliminato → evento rimosso.
 // Chiamata dal trigger quotes_calendar_sync con { op, group_ids }, oppure a mano con { all: true }.
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4';
 import { importPKCS8, SignJWT } from 'npm:jose@5.9.6';
@@ -381,8 +383,6 @@ function buildEvent(q: Quote): Json | null {
   const address = c.indirizzoLocation || fd.address || (q.location && q.location !== 'Da definire' ? q.location : '');
   const location = [venue, address].filter(Boolean).join(', ');
 
-  const approved = q.status === 'Approvato';
-
   const frontman = String(c.nomeFrontman || fd.nomeFrontman || '').trim();
   // Formazione: una riga per musicista, "Nome – Strumento"
   const formazione = ((fd.formazione ?? []) as Json[])
@@ -400,7 +400,7 @@ function buildEvent(q: Quote): Json | null {
   ].filter(Boolean).join('\n');
 
   return {
-    summary: `${approved ? '' : 'Opz. '}${['IMD', eventTypeCode(q.type), client].filter(Boolean).join(' ')}`,
+    summary: `${['Opz.', 'IMD', eventTypeCode(q.type), client].filter(Boolean).join(' ')}`,
     location,
     description,
     ...timing,
@@ -426,6 +426,7 @@ async function syncGroup(groupId: string): Promise<string> {
   try {
     list = await loadGroup(groupId);
     const rep = pickRepresentative(list);
+    if (rep?.status === 'Approvato') return 'skipped-confirmed';
     const event = rep ? buildEvent(rep) : null;
 
     if (!rep || !event) { // niente di attivo, oppure data "Da definire"
@@ -436,7 +437,7 @@ async function syncGroup(groupId: string): Promise<string> {
 
     await upsertEvent(eventId, event);
     await saveSyncState(list, { google_event_id: eventId, calendar_synced_at: new Date().toISOString(), calendar_sync_error: null });
-    return rep.status === 'Approvato' ? 'confirmed' : 'option';
+    return 'option';
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.error('Sync fallita', groupId, message);
@@ -518,7 +519,7 @@ curl -s -X POST "https://jcazkicbnkektaxihhmx.supabase.co/functions/v1/sync-cale
 ```
 
 3. An `Opz. IMD – …` event should appear in the calendar, and every version of that quote in `quotes` should have `google_event_id` and `calendar_synced_at` filled in.
-4. Approve the quote in the app, run the same `curl` again, and check that the title loses `Opz.` (`"result":"confirmed"`).
+4. Approve the quote in the app and run the same `curl` again. The result should be `"skipped-confirmed"` and the existing `Opz.` event must remain unchanged.
 5. If it fails, read the error in the response, in `quotes.calendar_sync_error`, or in **Dashboard → Edge Functions → sync-calendar → Logs**. Then see [Troubleshooting](#11-troubleshooting).
 
 ---
@@ -706,7 +707,7 @@ Notes:
 
 ### 7c. Approve in a single transaction
 
-Right now `handleApprove` makes **two** separate writes: first it puts the old approved version back to "In attesa", then it approves the new one. Each write sends its own sync request, and the requests can arrive in any order. If the first one is processed last, it can briefly put `Opz.` back on an event that has just been approved. Doing both changes in one statement fixes this, because every sync request then reads the final state.
+`handleApprove` uses the `approve_quote` RPC to change the statuses in one database transaction. The resulting calendar sync sees the approved status and skips the group without creating, updating, or deleting a calendar event.
 
 The migration `supabase/migrations/20261109205245_approve_quote_rpc.sql` defines this RPC. Apply it along with the other migrations using `supabase db push`:
 
@@ -767,7 +768,7 @@ Implemented in `src/App.jsx`.
 
 ### 9b. Icon in the dashboard
 
-The app passes the status state to `Dashboard` and shows a badge next to the status icon on group, child, and single rows. The badge shows a red icon and error tooltip on failure, a blue check for an approved event, and an amber clock for an option. The function writes the sync state on **all** versions of the event.
+The app passes the status state to `Dashboard` and shows a badge next to the status icon on group, child, and single rows. The badge shows a red icon and error tooltip on failure, a blue check when the last calendar sync succeeded, and an amber clock for an option. The function writes the sync state on **all** versions of the event.
 
 After writes that can queue a sync, the app refreshes the status after a 3-second debounce.
 
@@ -790,9 +791,9 @@ Do not run the backfill in step 8. Delete the test calendar afterwards.
 |---|---|---|
 | 1 | Create a new quote and set a date | `Opz. IMD – …` event created on that date |
 | 2 | Create a second version of the same quote (pending) | **Still one** `Opz.` event, now showing the latest version |
-| 3 | Approve one version | Same event, `Opz.` removed, data of the approved version |
-| 4 | Approve the *other* version (confirm the dialog) | Same event, updated to that version, still without `Opz.` |
-| 5 | Un-approve ("Annulla approvazione") | Same event, back to `Opz.` |
+| 3 | Approve one version | No calendar operation; existing `Opz.` event remains unchanged |
+| 4 | Approve the *other* version (confirm the dialog) | No calendar operation; event remains unchanged |
+| 5 | Un-approve ("Annulla approvazione") | Pending status syncs; the event is created or updated as `Opz.` |
 | 6 | Change a moment's time | Event times update |
 | 7 | Last moment ends after midnight (e.g. 20:00 → 01:00) | Event ends at 01:00 the next day |
 | 8 | Quote with no times | All-day event |
@@ -849,7 +850,7 @@ Function logs are in **Dashboard → Edge Functions → sync-calendar → Logs**
 
 All of these are in `buildEvent` in `supabase/functions/sync-calendar/index.ts`:
 - Title or description format, including the `Opz. ` prefix in `summary`.
-- A different colour for options, for example `colorId: approved ? '10' : '8'` (green confirmed, grey options).
+- A different colour for option events, for example `colorId: '8'`.
 - Default duration (`DEFAULT_DURATION_MIN`).
 - A colour, for example `colorId: '10'` (green).
 - Adding the agreed price to the description: `c.compensoTotale`.

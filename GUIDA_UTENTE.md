@@ -9,6 +9,10 @@
 
 Regola fondamentale: **per ogni evento può essere approvato un solo preventivo.**
 
+## Gestionale eventi
+
+Dalla home apri **Gestionale eventi** per consultare cliente, location, data, stato, frontman e formazione. L'icona verde indica un evento approvato, quella gialla un evento in attesa. Per ogni evento viene mostrato il preventivo approvato oppure, se non esiste, la versione non archiviata più recente; gli eventi con soli preventivi archiviati non compaiono. Seleziona un evento per modificare strumenti, musicisti e compensi, anche quando è in attesa, e premi **Salva formazione e compensi**.
+
 ## 2. Dashboard
 
 ### 2.1 Righe e gruppi
@@ -48,6 +52,8 @@ Nome cliente, location, tipo evento, intervallo date evento e stato (Tutti / In 
 - **Salvataggio automatico**: circa 1,5 secondi dopo l'ultima modifica, **appena è inserito il nome del cliente**. Lo stato è indicato sotto i pulsanti ("Salvato automaticamente ✓").
 - *Salva Preventivo* salva e torna alla dashboard (stato "In attesa").
 - *Scarica PDF Preventivo* genera il PDF dal form.
+- **Formazione**: scegli il frontman, aggiungi gli strumenti e, per ciascuno, uno o più musicisti. Per ora gli strumenti sono in italiano e i nomi si inseriscono liberamente. La formazione è destinata al calendario e non compare nel PDF.
+- Nei menu a tendina puoi digitare per filtrare le opzioni e selezionarle anche con le frecce e Invio.
 
 ### 3.2 Calcolo prezzi (riassunto)
 
@@ -82,6 +88,8 @@ Per un **evento completamente diverso**. Copia programma musicale, formazione, p
 3. Se **ce n'è già un altro** approvato, compare il popup *"Sei sicuro di voler cambiare il preventivo approvato?"*. Confermando, il nuovo diventa approvato e il precedente torna *In attesa*; annullando non cambia nulla.
 4. Per correggere un errore usa **Annulla approvazione**: il preventivo torna *In attesa* (i dati del contratto già compilati restano salvati).
 
+Approvando una versione diversa da quella mostrata nel Gestionale eventi, la formazione e i compensi dell'evento vengono copiati sulla versione approvata, sovrascrivendo la sua formazione precedente.
+
 ## 5. Contratto
 
 Disponibile per un preventivo **approvato** (icona documento). È precompilato dal preventivo (il prezzo lordo è il compenso di default, modificabile con l'importo concordato) con le sezioni: Dati Cliente, Evento e Location, Orari e Programma, Formazione, Corrispettivo e Spese. Si salva da solo come per il preventivo e i dati restano dentro il preventivo.
@@ -90,7 +98,7 @@ Disponibile per un preventivo **approvato** (icona documento). È precompilato d
 
 ## 6. Pagamenti
 
-Sezione *Pagamenti*: scegli un evento approvato e gestisci i compensi ai musicisti (importo base e aggiunte), con riepilogo del residuo netto. Premi *Salva pagamenti*. Sono elencati solo gli eventi con un preventivo approvato.
+I compensi si inseriscono nella scheda dell'evento nel **Gestionale eventi**, accanto a ciascun musicista. Non modificano il calcolo del preventivo. I dati della precedente sezione Pagamenti restano salvati, ma non sono mostrati nella nuova scheda.
 
 ## 7. Analisi
 

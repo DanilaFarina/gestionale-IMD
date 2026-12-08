@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import { useState, useMemo, useEffect, useCallback, useRef, useId } from 'react';
 import { jsPDF } from 'jspdf';
 import { Document, Page, View, Text, Image, StyleSheet, pdf, PDFViewer, Font, Link as PDFLink } from '@react-pdf/renderer';
 import logoIMD from './assets/logo-imd.svg';
@@ -16,8 +16,9 @@ import garamondBold from '@fontsource/eb-garamond/files/eb-garamond-latin-700-no
 import garamondExtrabold from '@fontsource/eb-garamond/files/eb-garamond-latin-800-normal.woff';
 import garamondItalic from '@fontsource/eb-garamond/files/eb-garamond-latin-400-italic.woff';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
-import { getNextQuoteVersion, getQuoteGroupId, getQuoteVersion } from './quoteVersions';
+import { getEventOverviewQuote, getNextQuoteVersion, getQuoteGroupId, getQuoteVersion, pickGroupRepresentative } from './quoteVersions';
 import { getContractOptionDefaults } from './contractDefaults';
+import { STRUMENTI, getStrumentiFormazione, flattenFormazione, copyFormazione } from './formazione';
 import {
   Plus,
   Edit,
@@ -146,8 +147,6 @@ const getQuoteLabel = (quote) => {
 const getQuoteCreatedAt = (quote) => quote.formData?._createdAt || '';
 const getQuoteTotal = (quote) => Number(quote.formData?.contractData?.compensoTotale ?? quote.prezzoLordo ?? quote.total ?? 0);
 
-const QUOTE_STATUS_PRIORITY = { 'Approvato': 0, 'In attesa': 1, 'Archiviato': 2 };
-
 function CalendarBadge({ sync, approved }) {
   if (sync?.error) {
     return <CalendarX size={16} className="text-red-500" title={`Errore sync calendario: ${sync.error}`} />;
@@ -171,13 +170,6 @@ const groupQuotesByEvent = (quotes) => {
   return groups;
 };
 
-// Preventivo che rappresenta l'evento: quello approvato (con contratto compilato, se ci sono più approvati per errore), altrimenti l'ultima versione attiva
-const pickGroupRepresentative = (list) => [...list].sort((a, b) =>
-  (QUOTE_STATUS_PRIORITY[a.status] ?? 3) - (QUOTE_STATUS_PRIORITY[b.status] ?? 3)
-  || Number(Boolean(b.formData?.contractData)) - Number(Boolean(a.formData?.contractData))
-  || getQuoteVersion(b) - getQuoteVersion(a)
-  || (Date.parse(getQuoteCreatedAt(b)) || 0) - (Date.parse(getQuoteCreatedAt(a)) || 0))[0];
-
 const EVENT_TYPE_LABELS = {
   Matrimonio: 'Matrimonio',
   Aziendale: 'Evento Aziendale',
@@ -185,6 +177,121 @@ const EVENT_TYPE_LABELS = {
   Capodanno: 'Capodanno',
   Concerto: 'Concerto'
 };
+
+const FRONTMAN_OPTIONS = [
+  'Joe Valentino',
+  'Dona Rosa',
+  'Madame Margot',
+  'J. D. Evans',
+  'Talking Ties',
+  'Tooscanians',
+  'DJ Hugò',
+  'The Roaming Band',
+  'Todo Modo'
+];
+
+function SearchableSelect({ value, onChange, options, label, placeholder = 'Seleziona', className = '' }) {
+  const [query, setQuery] = useState(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const inputRef = useRef(null);
+  const listId = useId();
+  const selected = options.find(option => String(option.value) === String(value));
+  const available = selected || value === '' || value == null
+    ? options
+    : [{ value, label: `${value} (valore precedente)` }, ...options];
+  const filtered = query === null ? [] : available.filter(option =>
+    option.label.toLocaleLowerCase('it-IT').includes(query.toLocaleLowerCase('it-IT'))
+  );
+  const active = Math.min(activeIndex, filtered.length - 1);
+  const choose = (option) => {
+    onChange(String(option.value));
+    setQuery(null);
+  };
+
+  return (
+    <div className={`relative ${className}`}>
+      <input
+        ref={inputRef}
+        type="text"
+        role="combobox"
+        aria-label={label}
+        aria-expanded={query !== null}
+        aria-controls={listId}
+        aria-autocomplete="list"
+        aria-activedescendant={query !== null && active >= 0 ? `${listId}-${active}` : undefined}
+        autoComplete="off"
+        value={query === null ? (selected?.label || (value == null ? '' : String(value))) : query}
+        placeholder={placeholder}
+        onFocus={() => { setQuery(''); setActiveIndex(0); }}
+        onClick={() => { if (query === null) { setQuery(''); setActiveIndex(0); } }}
+        onChange={event => { setQuery(event.target.value); setActiveIndex(0); }}
+        onBlur={() => setQuery(null)}
+        onKeyDown={event => {
+          if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            if (query === null) { setQuery(''); setActiveIndex(0); }
+            else {
+              const next = Math.max(0, Math.min(filtered.length - 1, active + (event.key === 'ArrowDown' ? 1 : -1)));
+              setActiveIndex(next);
+              document.getElementById(`${listId}-${next}`)?.scrollIntoView({ block: 'nearest' });
+            }
+          } else if (event.key === 'Enter' && query !== null) {
+            event.preventDefault();
+            if (active >= 0) choose(filtered[active]);
+          } else if (event.key === 'Escape') {
+            setQuery(null);
+          }
+        }}
+        className="w-full px-3 py-2 pr-9 border border-slate-300 rounded-lg bg-white focus:ring-blue-500 focus:border-blue-500"
+      />
+      <button type="button" tabIndex={-1} aria-label={`Apri ${label}`} onMouseDown={event => event.preventDefault()} onClick={() => { if (query === null) { inputRef.current?.focus(); setQuery(''); setActiveIndex(0); } else setQuery(null); }} className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-500">
+        <ChevronDown size={16} />
+      </button>
+      {query !== null && (
+        <ul id={listId} role="listbox" className="absolute z-30 mt-1 max-h-60 w-full overflow-auto rounded-lg border border-slate-200 bg-white shadow-lg">
+          {filtered.map((option, index) => (
+            <li key={`${option.value}-${index}`} id={`${listId}-${index}`} role="option" aria-selected={String(option.value) === String(value)} onMouseDown={event => event.preventDefault()} onClick={() => choose(option)} onMouseMove={() => setActiveIndex(index)} className={`cursor-pointer px-3 py-2 text-sm ${index === active ? 'bg-blue-50 text-blue-800' : 'text-slate-700'}`}>
+              {option.label}
+            </li>
+          ))}
+          {!filtered.length && <li className="px-3 py-2 text-sm text-slate-500">Nessun risultato</li>}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function FormationEditor({ gruppi, onChange, showCompensi = false }) {
+  const updateGroup = (index, update) => onChange(current => current.map((item, i) => i === index ? update(item) : item));
+
+  return (
+    <div className="space-y-3">
+      {gruppi.map((gruppo, i) => (
+        <div key={i} className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+          <div className="flex items-center gap-2">
+            <SearchableSelect className="flex-1" label={`Strumento ${i + 1}`} placeholder="Seleziona uno strumento" value={gruppo.strumento} onChange={value => updateGroup(i, item => ({ ...item, strumento: value }))} options={[{ value: '', label: 'Strumento da scegliere' }, ...STRUMENTI.map(value => ({ value, label: value }))]} />
+            <button type="button" onClick={() => onChange(current => current.filter((_, index) => index !== i))} title="Rimuovi strumento" aria-label={`Rimuovi strumento ${i + 1}`} className="p-2 text-red-600 hover:bg-red-100 rounded-lg"><XCircle size={18} /></button>
+          </div>
+          {gruppo.musicisti.map((nome, j) => (
+            <div key={j} className="flex flex-wrap items-center gap-2">
+              <input type="text" aria-label={`Musicista ${j + 1}, strumento ${i + 1}`} value={nome} onChange={event => {
+                const value = event.target.value;
+                updateGroup(i, item => ({ ...item, musicisti: item.musicisti.map((name, index) => index === j ? value : name) }));
+              }} placeholder="Nome musicista" className="flex-1 min-w-32 px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500" />
+              {showCompensi && <input type="number" min="0" step="0.01" aria-label={`Compenso musicista ${j + 1}, strumento ${i + 1}`} value={gruppo.compensi?.[j] ?? ''} onChange={event => {
+                const value = event.target.value;
+                updateGroup(i, item => ({ ...item, compensi: item.musicisti.map((_, index) => index === j ? value : (item.compensi?.[index] ?? '')) }));
+              }} placeholder="Compenso €" className="w-32 px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500" />}
+              <button type="button" onClick={() => updateGroup(i, item => ({ ...item, musicisti: item.musicisti.filter((_, index) => index !== j), ...(item.compensi ? { compensi: item.compensi.filter((_, index) => index !== j) } : {}) }))} title="Rimuovi musicista" aria-label={`Rimuovi musicista ${j + 1}, strumento ${i + 1}`} className="p-2 text-red-600 hover:bg-red-100 rounded-lg"><XCircle size={18} /></button>
+            </div>
+          ))}
+          <button type="button" onClick={() => updateGroup(i, item => ({ ...item, musicisti: [...item.musicisti, ''], ...(item.compensi ? { compensi: [...item.compensi, ''] } : {}) }))} className="flex items-center gap-1 text-sm font-medium text-blue-700 hover:text-blue-900"><Plus size={16} /> Aggiungi musicista</button>
+        </div>
+      ))}
+      <button type="button" onClick={() => onChange(current => [...current, { strumento: '', musicisti: [] }])} className="flex items-center gap-2 px-3 py-2 bg-white border border-dashed border-slate-400 hover:bg-slate-50 text-slate-700 rounded-lg text-sm font-medium"><Plus size={16} /> Aggiungi strumento</button>
+    </div>
+  );
+}
 
 const fileNamePart = (value, fallback) => String(value || fallback)
   .trim()
@@ -208,7 +315,7 @@ const fileDatePart = (value) => {
 const buildPdfFileName = (type, client, date, suffix = '') =>
   `${fileDatePart(date)}_${fileNamePart(client, 'Cliente')}_${type}${suffix ? `_${suffix}` : ''}.pdf`;
 
-function HomePage({ onOpenQuotes, onOpenBalances, onOpenAnalytics, onOpenPayments }) {
+function HomePage({ onOpenQuotes, onOpenEvents, onOpenBalances, onOpenAnalytics }) {
   const sections = [
     {
       title: 'Gestionale preventivi',
@@ -218,6 +325,14 @@ function HomePage({ onOpenQuotes, onOpenBalances, onOpenAnalytics, onOpenPayment
       actionLabel: 'Apri i preventivi',
       className: 'border-blue-200 bg-blue-50 text-blue-700 hover:border-blue-300',
       primary: true,
+    },
+    {
+      title: 'Gestionale eventi',
+      description: 'Consulta stato, frontman e formazione degli eventi.',
+      icon: CalendarDays,
+      action: onOpenEvents,
+      actionLabel: 'Apri gestionale eventi',
+      className: 'border-slate-200 bg-white text-slate-700 hover:border-slate-300',
     },
     {
       title: 'Gestionale Saldi',
@@ -233,14 +348,6 @@ function HomePage({ onOpenQuotes, onOpenBalances, onOpenAnalytics, onOpenPayment
       icon: BarChart3,
       action: onOpenAnalytics,
       actionLabel: 'Apri analisi',
-      className: 'border-slate-200 bg-white text-slate-700 hover:border-slate-300',
-    },
-    {
-      title: 'Pagamenti musicisti',
-      description: 'Assegna e controlla i compensi per gli eventi approvati.',
-      icon: Wallet,
-      action: onOpenPayments,
-      actionLabel: 'Apri pagamenti',
       className: 'border-slate-200 bg-white text-slate-700 hover:border-slate-300',
     },
   ];
@@ -290,13 +397,113 @@ function HomePage({ onOpenQuotes, onOpenBalances, onOpenAnalytics, onOpenPayment
   );
 }
 
+function EventManagement({ quotes, onBack, onOpenEvent }) {
+  const events = [...groupQuotesByEvent(quotes).entries()]
+    .map(([groupId, list]) => ({ groupId, quote: getEventOverviewQuote(list) }))
+    .filter(event => event.quote);
+
+  return (
+    <div className="space-y-6 animate-in fade-in duration-300">
+      <div className="flex items-center gap-4">
+        <button type="button" onClick={onBack} title="Torna alla home" aria-label="Torna alla home" className="p-2 hover:bg-slate-200 rounded-full transition-colors"><ArrowLeft size={22} className="text-slate-600" /></button>
+        <div><h1 className="text-2xl font-bold tracking-tight text-slate-900">Gestionale eventi</h1><p className="text-slate-500 text-sm mt-0.5">Stato e formazione degli eventi.</p></div>
+      </div>
+      {events.length ? (
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
+          {events.map(({ groupId, quote }) => {
+            const fd = quote.formData || {};
+            const contract = fd.contractData || {};
+            const approved = quote.status === 'Approvato';
+            const formazione = getStrumentiFormazione(fd);
+            const eventDate = contract.dataEvento || quote.date || 'Da definire';
+            const displayDate = eventDate.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$3/$2/$1');
+            return (
+              <button type="button" key={groupId} onClick={() => onOpenEvent(quote)} className="w-full text-left bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4 hover:border-blue-300 focus-visible:outline-2 focus-visible:outline-blue-600">
+                <div className="flex items-start justify-between gap-4">
+                  <div>
+                    <h2 className="text-lg font-semibold text-slate-900">{contract.nomeCliente || quote.client || 'Cliente da definire'}</h2>
+                    <p className="text-sm text-slate-500">{contract.nomeLocation || fd.nomeLocation || contract.indirizzoLocation || fd.address || quote.location || 'Location da definire'}</p>
+                    <p className="mt-1 text-sm text-slate-500">Data: {displayDate}</p>
+                  </div>
+                  <span className={`inline-flex items-center gap-1.5 text-sm font-medium whitespace-nowrap ${approved ? 'text-green-700' : 'text-amber-700'}`}>
+                    {approved ? <CheckCircle size={18} aria-hidden="true" /> : <Clock size={18} aria-hidden="true" />}
+                    {approved ? 'Approvato' : 'In attesa'}
+                  </span>
+                </div>
+                <p className="text-sm text-slate-700"><span className="font-semibold">Frontman:</span> {contract.nomeFrontman || fd.nomeFrontman || 'Da definire'}</p>
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-700 mb-2">Strumenti e musicisti</h3>
+                  {formazione.length ? (
+                    <ul className="space-y-2">
+                      {formazione.map((gruppo, index) => {
+                        const musicisti = gruppo.musicisti.filter(nome => nome.trim());
+                        return <li key={index} className="text-sm text-slate-700"><span className="font-medium">{gruppo.strumento || 'Strumento da definire'}:</span> {musicisti.length ? musicisti.join(', ') : 'Musicisti da definire'}</li>;
+                      })}
+                    </ul>
+                  ) : <p className="text-sm text-slate-500">Formazione da definire</p>}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">Nessun evento da mostrare.</div>
+      )}
+    </div>
+  );
+}
+
+function EventDetail({ quote, onBack, onSave }) {
+  const [gruppi, setGruppi] = useState(() => getStrumentiFormazione(quote.formData || {}));
+  const [initialGruppi, setInitialGruppi] = useState(() => JSON.stringify(getStrumentiFormazione(quote.formData || {})));
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const dirty = JSON.stringify(gruppi) !== initialGruppi;
+  const contract = quote.formData?.contractData || {};
+
+  const goBack = () => {
+    if (!dirty || window.confirm('Ci sono modifiche non salvate. Vuoi uscire senza salvarle?')) onBack();
+  };
+  const save = async event => {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      await onSave(quote.id, gruppi);
+      setInitialGruppi(JSON.stringify(gruppi));
+      setSaved(true);
+    } catch (error) {
+      console.error('Errore salvataggio formazione evento:', error);
+      alert(`Errore nel salvataggio: ${error.message}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <div className="space-y-6 animate-in fade-in duration-300">
+      <div className="flex items-center gap-4">
+        <button type="button" onClick={goBack} aria-label="Torna agli eventi" className="p-2 hover:bg-slate-200 rounded-full transition-colors"><ArrowLeft size={22} /></button>
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">{contract.nomeCliente || quote.client || 'Evento'}</h1>
+          <p className="text-sm text-slate-500">{contract.nomeLocation || quote.formData?.nomeLocation || quote.location || 'Location da definire'}</p>
+        </div>
+      </div>
+      <form onSubmit={save} className="max-w-3xl bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+        <div><h2 className="font-semibold text-slate-800">Strumenti, musicisti e compensi</h2><p className="text-sm text-slate-500 mt-1">I compensi non modificano il calcolo del preventivo.</p></div>
+        <FormationEditor gruppi={gruppi} showCompensi onChange={update => { setGruppi(update); setSaved(false); }} />
+        <button type="submit" disabled={saving} className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg font-medium disabled:opacity-70"><Save size={18} />{saving ? 'Salvataggio...' : 'Salva formazione e compensi'}</button>
+        {saved && !dirty && <p role="status" className="text-sm text-emerald-700">Modifiche salvate.</p>}
+      </form>
+    </div>
+  );
+}
+
 function Dashboard({ quotes, calendarSync, onApprove, onArchive, onRestore, onDelete, onEdit, onDuplicate, onUseAsTemplate, onCreateNew, onCreateBlankContract, onPrint, onCreateContract, onBackHome }) {
   const [clientFilter, setClientFilter] = useState('');
   const [locationFilter, setLocationFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState('Tutti');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
-  const [statusFilter, setStatusFilter] = useState('Tutti');
+  const [statusFilter, setStatusFilter] = useState('In attesa');
   const [expandedGroups, setExpandedGroups] = useState(() => new Set());
   const eventTypeOptions = [...new Set([...Object.keys(EVENT_TYPE_LABELS), ...quotes.map(quote => quote.type).filter(Boolean)])]
     .map(value => ({ value, label: EVENT_TYPE_LABELS[value] || value }));
@@ -314,6 +521,9 @@ function Dashboard({ quotes, calendarSync, onApprove, onArchive, onRestore, onDe
     return dateB - dateA;
   });
 
+  // Gli eventi con un preventivo approvato sono confermati: le altre versioni non compaiono tra gli opzionali
+  const confirmedGroupIds = new Set(quotes.filter(quote => quote.status === 'Approvato').map(getQuoteGroupId));
+
   const filteredQuotes = sortedQuotes.filter(quote => {
     const matchesClient = String(quote.client || '').toLowerCase().includes(clientFilter.trim().toLowerCase());
     const matchesLocation = String(quote.location || '').toLowerCase().includes(locationFilter.trim().toLowerCase());
@@ -324,7 +534,10 @@ function Dashboard({ quotes, calendarSync, onApprove, onArchive, onRestore, onDe
     );
     const matchesStatus = statusFilter === 'Archiviato'
       ? quote.status === 'Archiviato'
-      : quote.status !== 'Archiviato' && (statusFilter === 'Tutti' || quote.status === statusFilter);
+      : quote.status !== 'Archiviato' && (
+        statusFilter === 'Tutti'
+        || (statusFilter === 'In attesa' ? quote.status === 'In attesa' && !confirmedGroupIds.has(getQuoteGroupId(quote)) : quote.status === statusFilter)
+      );
 
     return matchesClient && matchesLocation && matchesType && matchesDate && matchesStatus;
   });
@@ -439,19 +652,10 @@ function Dashboard({ quotes, calendarSync, onApprove, onArchive, onRestore, onDe
                 />
               </div>
             </label>
-            <label className="block">
+            <div className="block">
               <span className="block text-xs font-medium text-slate-500 mb-1">Tipo evento</span>
-              <select
-                className="block w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 bg-white"
-                value={typeFilter}
-                onChange={(e) => setTypeFilter(e.target.value)}
-              >
-                <option value="Tutti">Tutti</option>
-                {eventTypeOptions.map(({ value, label }) => (
-                  <option key={value} value={value}>{label}</option>
-                ))}
-              </select>
-            </label>
+              <SearchableSelect label="Tipo evento" value={typeFilter} onChange={setTypeFilter} options={[{ value: 'Tutti', label: 'Tutti' }, ...eventTypeOptions]} />
+            </div>
             <div className="grid grid-cols-2 gap-3 xl:col-span-2">
               <label className="block">
                 <span className="block text-xs font-medium text-slate-500 mb-1">Data evento dal</span>
@@ -478,7 +682,12 @@ function Dashboard({ quotes, calendarSync, onApprove, onArchive, onRestore, onDe
 
           <div className="flex items-center gap-2 w-full md:w-auto overflow-x-auto">
             <Filter size={18} className="text-slate-400 mr-1 hidden md:block" />
-            {['Tutti', 'In attesa', 'Approvato', 'Archiviato'].map(status => (
+            {[
+              { value: 'In attesa', label: 'Opzionali' },
+              { value: 'Approvato', label: 'Confermati' },
+              { value: 'Archiviato', label: 'Archiviati' },
+              { value: 'Tutti', label: 'Tutti' }
+            ].map(({ value: status, label }) => (
               <button
                 key={status}
                 type="button"
@@ -486,10 +695,12 @@ function Dashboard({ quotes, calendarSync, onApprove, onArchive, onRestore, onDe
                 className={`px-4 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-colors ${
                   statusFilter === status
                     ? 'bg-slate-800 text-white'
-                    : 'bg-white border border-slate-300 text-slate-600 hover:bg-slate-50'
+                    : status === 'Approvato'
+                      ? 'bg-green-600 text-white hover:bg-green-700'
+                      : 'bg-white border border-slate-300 text-slate-600 hover:bg-slate-50'
                 }`}
               >
-                {status}
+                {label}
               </button>
             ))}
             {hasActiveFilters && (
@@ -965,19 +1176,11 @@ function QuoteForm({ onCancel, onSave, onAutosave, initialData, isTemplate = fal
     }));
   };
 
-  const handleAddMusicista = () => {
-    setFormData(prev => ({ ...prev, formazione: [...(prev.formazione || []), { nome: '', strumento: '' }] }));
-  };
-
-  const handleMusicistaField = (index, field, value) => {
-    setFormData(prev => ({
-      ...prev,
-      formazione: (prev.formazione || []).map((m, i) => i === index ? { ...m, [field]: value } : m)
-    }));
-  };
-
-  const handleRemoveMusicista = (index) => {
-    setFormData(prev => ({ ...prev, formazione: (prev.formazione || []).filter((_, i) => i !== index) }));
+  const updateFormazione = (update) => {
+    setFormData(prev => {
+      const formazioneStrumenti = update(getStrumentiFormazione(prev));
+      return { ...prev, formazioneStrumenti, formazione: flattenFormazione(formazioneStrumenti) };
+    });
   };
 
   // Auto-fetch prezzo benzina dal MIMIT
@@ -1442,13 +1645,7 @@ function QuoteForm({ onCancel, onSave, onAutosave, initialData, isTemplate = fal
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1">Tipo Evento</label>
-                    <select name="type" value={formData.type} onChange={handleChange} className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-blue-500 focus:border-blue-500">
-                      <option value="Matrimonio">Matrimonio</option>
-                      <option value="Aziendale">Evento Aziendale</option>
-                      <option value="Compleanno">Festa Privata / Compleanno</option>
-                      <option value="Capodanno">Capodanno</option>
-                      <option value="Concerto">Concerto</option>
-                    </select>
+                    <SearchableSelect label="Tipo evento" value={formData.type} onChange={value => setFormData(prev => ({ ...prev, type: value }))} options={Object.entries(EVENT_TYPE_LABELS).map(([value, label]) => ({ value, label }))} />
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-slate-700 mb-1">Data Evento</label>
@@ -1638,8 +1835,8 @@ function QuoteForm({ onCancel, onSave, onAutosave, initialData, isTemplate = fal
             </div>
 
             {/* ── Formazione: compare nell'evento di Google Calendar, non nel PDF ── */}
-            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
-              <div className="bg-slate-50 px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-200">
+              <div className="bg-slate-50 rounded-t-2xl px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
                 <h3 className="text-base font-semibold text-slate-700 flex items-center gap-2">
                   <Music size={16} className="text-slate-500" /> Formazione
                 </h3>
@@ -1648,18 +1845,9 @@ function QuoteForm({ onCancel, onSave, onAutosave, initialData, isTemplate = fal
               <div className="p-6 space-y-4">
                 <div>
                   <label className="block text-sm font-medium text-slate-700 mb-1">Frontman</label>
-                  <input type="text" name="nomeFrontman" value={formData.nomeFrontman || ''} onChange={handleChange} placeholder="es. Giovanni" className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:ring-blue-500 focus:border-blue-500" />
+                  <SearchableSelect label="Frontman" value={formData.nomeFrontman || ''} onChange={value => setFormData(prev => ({ ...prev, nomeFrontman: value }))} options={[{ value: '', label: 'Nessun frontman' }, ...FRONTMAN_OPTIONS.map(name => ({ value: name, label: name }))]} />
                 </div>
-                <div className="space-y-2">
-                  {(formData.formazione || []).map((m, i) => (
-                    <div key={i} className="grid grid-cols-[1fr_1fr_auto] gap-2 items-center">
-                      <input type="text" value={m.nome || ''} onChange={e => handleMusicistaField(i, 'nome', e.target.value)} placeholder="Nome musicista" className="px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500" />
-                      <input type="text" value={m.strumento || ''} onChange={e => handleMusicistaField(i, 'strumento', e.target.value)} placeholder="Strumento" className="px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500" />
-                      <button type="button" onClick={() => handleRemoveMusicista(i)} title="Rimuovi musicista" className="p-2 text-red-600 hover:bg-red-100 rounded-lg"><XCircle size={18} /></button>
-                    </div>
-                  ))}
-                  <button type="button" onClick={handleAddMusicista} className="flex items-center gap-2 px-3 py-2 bg-white border border-dashed border-slate-400 hover:bg-slate-50 text-slate-700 rounded-lg text-sm font-medium"><Plus size={16} /> Aggiungi musicista</button>
-                </div>
+                <FormationEditor gruppi={getStrumentiFormazione(formData)} onChange={updateFormazione} />
               </div>
             </div>
 
@@ -3999,29 +4187,6 @@ const DEV_KEY = 'imd_quotes_dev';
 const devLoad = () => { try { return JSON.parse(localStorage.getItem(DEV_KEY) || '[]'); } catch { return []; } };
 const devSave = (q) => localStorage.setItem(DEV_KEY, JSON.stringify(q));
 
-const paymentRowId = () => `payment-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-
-const createPaymentRow = (role = 'Musicista', base = 0) => ({
-  id: paymentRowId(),
-  role,
-  name: '',
-  base: Number(base) || 0,
-  additions: [],
-});
-
-const createDefaultPayments = (quote) => {
-  const formData = quote.formData || {};
-  const musicianCount = Math.max(0, Number(formData.numMusicisti) || 0);
-  const rows = Array.from({ length: musicianCount }, () => createPaymentRow('Musicista', formData.cachetMusicista));
-  if (formData.usaCoordinator) rows.push(createPaymentRow('Event Coordinator', formData.costoCoordinator));
-  if (Number(formData.numImpianti) > 0 && Number(formData.costoImpianto) > 0) {
-    rows.push(createPaymentRow('Service', Number(formData.numImpianti) * Number(formData.costoImpianto)));
-  }
-  return rows.length ? rows : [createPaymentRow()];
-};
-
-const getPaymentTotal = (payment) => Number(payment.base || 0) + (payment.additions || []).reduce((sum, addition) => sum + Number(addition.amount || 0), 0);
-
 function BalanceManagement({ quotes, onBack, onSave, onOpenContract }) {
   const contractQuotes = useMemo(() => [...groupQuotesByEvent(quotes).values()]
     .map(eventQuotes => {
@@ -4186,118 +4351,6 @@ function BalanceManagement({ quotes, onBack, onSave, onOpenContract }) {
   );
 }
 
-function MusicianPayments({ quotes, onBack, onSave }) {
-  const payableQuotes = useMemo(() => quotes
-    .filter(quote => quote.status === 'Approvato')
-    .sort((first, second) => String(first.date || '').localeCompare(String(second.date || ''))), [quotes]);
-  const [selectedId, setSelectedId] = useState(() => payableQuotes[0]?.id || '');
-  const selectedQuote = payableQuotes.find(quote => quote.id === selectedId) || null;
-  const [payments, setPayments] = useState([]);
-  const [saving, setSaving] = useState(false);
-  const [savedOk, setSavedOk] = useState(false);
-
-  useEffect(() => {
-    if (!selectedQuote) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setPayments([]);
-      return;
-    }
-    const savedPayments = selectedQuote.formData?.musicianPayments;
-    setPayments(Array.isArray(savedPayments) && savedPayments.length ? savedPayments : createDefaultPayments(selectedQuote));
-    setSavedOk(false);
-  }, [selectedQuote]);
-
-  const updatePayment = (paymentId, field, value) => {
-    setPayments(current => current.map(payment => payment.id === paymentId ? { ...payment, [field]: field === 'base' ? Number(value) || 0 : value } : payment));
-  };
-
-  const addAddition = (paymentId) => {
-    setPayments(current => current.map(payment => payment.id === paymentId ? {
-      ...payment,
-      additions: [...(payment.additions || []), { id: paymentRowId(), type: 'Generico', label: '', amount: 0 }],
-    } : payment));
-  };
-
-  const updateAddition = (paymentId, additionId, field, value) => {
-    setPayments(current => current.map(payment => payment.id === paymentId ? {
-      ...payment,
-      additions: (payment.additions || []).map(addition => addition.id === additionId ? { ...addition, [field]: field === 'amount' ? Number(value) || 0 : value } : addition),
-    } : payment));
-  };
-
-  const removeAddition = (paymentId, additionId) => {
-    setPayments(current => current.map(payment => payment.id === paymentId ? { ...payment, additions: payment.additions.filter(addition => addition.id !== additionId) } : payment));
-  };
-
-  const totalPayments = payments.reduce((sum, payment) => sum + getPaymentTotal(payment), 0);
-  const contractNet = selectedQuote?.formData?.contractData?.scontoPerTe ?? selectedQuote?.scontoPerTe ?? 0;
-  const remaining = Number(contractNet || 0) - totalPayments;
-
-  const handleSave = async () => {
-    if (!selectedQuote) return;
-    setSaving(true);
-    setSavedOk(false);
-    try {
-      await onSave(selectedQuote.id, payments);
-      setSavedOk(true);
-    } catch (error) {
-      console.error('Errore salvataggio pagamenti:', error);
-      alert(`Errore nel salvataggio dei pagamenti: ${error.message}`);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <div className="space-y-6 animate-in fade-in duration-300">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="flex items-center gap-4">
-          <button type="button" onClick={onBack} title="Torna alla dashboard" className="p-2 hover:bg-slate-200 rounded-full transition-colors"><ArrowLeft size={22} className="text-slate-600" /></button>
-          <div><h1 className="text-2xl font-bold tracking-tight text-slate-900">Pagamenti musicisti</h1><p className="text-slate-500 text-sm mt-0.5">Assegna compensi e maggiorazioni per ogni evento approvato.</p></div>
-        </div>
-        {selectedQuote && <button type="button" onClick={handleSave} disabled={saving} className="flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-3 rounded-xl font-medium shadow-sm transition-colors disabled:opacity-70"><Save size={18} />{saving ? 'Salvataggio...' : savedOk ? 'Pagamenti salvati' : 'Salva pagamenti'}</button>}
-      </div>
-
-      {payableQuotes.length ? <>
-        <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
-          <label className="block text-sm font-medium text-slate-700 mb-2">Evento</label>
-          <select value={selectedId} onChange={event => setSelectedId(event.target.value)} className="w-full max-w-2xl px-3 py-2 border border-slate-300 rounded-lg bg-white focus:ring-blue-500 focus:border-blue-500">
-            {payableQuotes.map(quote => <option key={quote.id} value={quote.id}>{quote.date || 'Data da definire'} - {quote.client} - {quote.location}</option>)}
-          </select>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm"><p className="text-sm text-slate-500">Da pagare</p><p className="text-2xl font-bold text-slate-900 mt-2">{formatEuro(totalPayments)}</p><p className="text-xs text-slate-500 mt-1">somma di basi e aggiunte</p></div>
-          <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm"><p className="text-sm text-slate-500">Netto contratto</p><p className="text-2xl font-bold text-slate-900 mt-2">{formatEuro(contractNet)}</p><p className="text-xs text-slate-500 mt-1">Sconto per Te</p></div>
-          <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm"><p className="text-sm text-slate-500">Residuo netto</p><p className={`text-2xl font-bold mt-2 ${remaining >= 0 ? 'text-emerald-700' : 'text-red-600'}`}>{formatEuro(remaining)}</p><p className="text-xs text-slate-500 mt-1">dopo i pagamenti</p></div>
-        </div>
-
-        <div className="space-y-4">
-          {payments.map((payment, index) => <div key={payment.id} className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
-            <div className="p-5 grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_180px_auto] gap-4 items-end">
-              <div><label className="block text-xs font-semibold text-slate-500 uppercase mb-1">Ruolo</label><select value={payment.role} onChange={event => updatePayment(payment.id, 'role', event.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg bg-white"><option>Musicista</option><option>Event Coordinator</option><option>Service</option><option>Altro</option></select></div>
-              <div><label className="block text-xs font-semibold text-slate-500 uppercase mb-1">Nome</label><input value={payment.name} onChange={event => updatePayment(payment.id, 'name', event.target.value)} placeholder="Nome e cognome" className="w-full px-3 py-2 border border-slate-300 rounded-lg" /></div>
-              <div><label className="block text-xs font-semibold text-slate-500 uppercase mb-1">Compenso base</label><input type="number" min="0" value={payment.base} onChange={event => updatePayment(payment.id, 'base', event.target.value)} className="w-full px-3 py-2 border border-slate-300 rounded-lg" /></div>
-              <button type="button" onClick={() => setPayments(current => current.filter(item => item.id !== payment.id))} title={`Rimuovi riga ${index + 1}`} className="p-2.5 text-red-600 hover:bg-red-50 rounded-lg"><Trash2 size={18} /></button>
-            </div>
-            <div className="bg-slate-50 border-t border-slate-200 px-5 py-4">
-              <div className="flex items-center justify-between gap-4 mb-3"><p className="text-sm font-medium text-slate-700">Aggiunte al compenso</p><button type="button" onClick={() => addAddition(payment.id)} className="flex items-center gap-1 text-sm font-medium text-blue-700 hover:text-blue-900"><Plus size={16} /> Aggiunta</button></div>
-              {(payment.additions || []).length ? <div className="space-y-2">{payment.additions.map(addition => <div key={addition.id} className="grid grid-cols-1 sm:grid-cols-[180px_1fr_140px_auto] gap-2 items-center">
-                <select value={addition.type} onChange={event => updateAddition(payment.id, addition.id, 'type', event.target.value)} className="px-3 py-2 border border-slate-300 rounded-lg bg-white text-sm"><option>Event Coordinator</option><option>Service</option><option>Generico</option></select>
-                <input value={addition.label} onChange={event => updateAddition(payment.id, addition.id, 'label', event.target.value)} placeholder="Descrizione (facoltativa)" className="px-3 py-2 border border-slate-300 rounded-lg text-sm" />
-                <input type="number" min="0" value={addition.amount} onChange={event => updateAddition(payment.id, addition.id, 'amount', event.target.value)} className="px-3 py-2 border border-slate-300 rounded-lg text-sm" />
-                <button type="button" onClick={() => removeAddition(payment.id, addition.id)} title="Rimuovi aggiunta" className="p-2 text-red-600 hover:bg-red-100 rounded-lg"><XCircle size={18} /></button>
-              </div>)}</div> : <p className="text-sm text-slate-400">Nessuna aggiunta per questo ruolo.</p>}
-            </div>
-            <div className="px-5 py-3 flex justify-between text-sm"><span className="text-slate-500">Totale {payment.name || payment.role}</span><span className="font-bold text-slate-900">{formatEuro(getPaymentTotal(payment))}</span></div>
-          </div>)}
-        </div>
-        <button type="button" onClick={() => setPayments(current => [...current, createPaymentRow()])} className="flex items-center gap-2 px-4 py-3 bg-white border border-dashed border-slate-400 hover:bg-slate-50 text-slate-700 rounded-xl font-medium"><Plus size={18} /> Aggiungi ruolo</button>
-      </> : <div className="bg-white border border-slate-200 rounded-xl p-14 text-center"><Wallet size={32} className="mx-auto text-slate-400 mb-3" /><h2 className="text-lg font-semibold text-slate-800">Nessun evento approvato</h2><p className="text-sm text-slate-500 mt-1">Approva un preventivo per preparare i pagamenti del suo evento.</p></div>}
-    </div>
-  );
-}
-
 export default function App() {
   const [session, setSession] = useState(null);
   const [authLoading, setAuthLoading] = useState(true);
@@ -4400,13 +4453,14 @@ export default function App() {
     const quote = quotes.find(q => q.id === id);
     if (!quote) return;
     const groupId = getQuoteGroupId(quote);
+    const source = getEventOverviewQuote(quotes.filter(q => getQuoteGroupId(q) === groupId));
     const previouslyApproved = quotes.filter(q => q.id !== id && q.status === 'Approvato' && getQuoteGroupId(q) === groupId);
     if (previouslyApproved.length > 0 && !window.confirm('Sei sicuro di voler cambiare il preventivo approvato? Quello attualmente approvato tornerà "In attesa".')) {
       return;
     }
     const demotedIds = previouslyApproved.map(q => q.id);
     const applyStatuses = (list) => list.map(q => {
-      if (q.id === id) return { ...q, status: 'Approvato' };
+      if (q.id === id) return { ...q, status: 'Approvato', formData: source && source.id !== id ? copyFormazione(source.formData || {}, q.formData || {}) : q.formData };
       if (demotedIds.includes(q.id)) return { ...q, status: 'In attesa' };
       return q;
     });
@@ -4415,12 +4469,12 @@ export default function App() {
       const updated = applyStatuses(quotes);
       setQuotes(updated); devSave(updated); return;
     }
-    const { error } = await supabase.rpc('approve_quote', { p_id: id });
+    const { error } = await supabase.rpc('approve_quote_with_formation', { p_id: id, p_source_id: source?.id || id });
     if (error) {
       alert('Errore: ' + error.message);
       return;
     }
-    setQuotes(applyStatuses(quotes));
+    await fetchQuotes();
     scheduleCalendarSyncRefresh();
   };
 
@@ -4532,6 +4586,9 @@ export default function App() {
     void _editId; void _editStatus; void _quoteGroupId; void _quoteVersion; void _createdAt; void contractData; void musicianPayments;
     setTemplateData({
       ...templateFields,
+      ...(Array.isArray(templateFields.formazioneStrumenti) ? {
+        formazioneStrumenti: templateFields.formazioneStrumenti.map(({ compensi, ...group }) => { void compensi; return group; }),
+      } : {}),
       client: '',
       date: '',
       address: '',
@@ -4693,19 +4750,24 @@ export default function App() {
     scheduleCalendarSyncRefresh();
   };
 
-  const handleSaveMusicianPayments = async (quoteId, musicianPayments) => {
+  const handleSaveEventFormation = async (quoteId, formazioneStrumenti) => {
     const quote = quotes.find(item => item.id === quoteId);
-    if (!quote) return;
-    const mergedFormData = { ...(quote.formData || {}), musicianPayments };
+    if (!quote) throw new Error('Evento non trovato.');
+    const updatedQuote = {
+      ...quote,
+      formData: { ...(quote.formData || {}), formazioneStrumenti, formazione: flattenFormazione(formazioneStrumenti) },
+    };
     if (import.meta.env.DEV) {
-      const updated = quotes.map(item => item.id === quoteId ? { ...item, formData: mergedFormData } : item);
+      const updated = quotes.map(item => item.id === quoteId ? updatedQuote : item);
       setQuotes(updated);
       devSave(updated);
-      return;
+    } else {
+      const { error } = await supabase.from('quotes').update({ form_data: updatedQuote.formData }).eq('id', quoteId).select('id').single();
+      if (error) throw error;
+      setQuotes(current => current.map(item => item.id === quoteId ? updatedQuote : item));
+      scheduleCalendarSyncRefresh();
     }
-    const { error } = await supabase.from('quotes').update({ form_data: mergedFormData }).eq('id', quoteId);
-    if (error) throw error;
-    setQuotes(current => current.map(item => item.id === quoteId ? { ...item, formData: mergedFormData } : item));
+    setSelectedQuote(updatedQuote);
   };
 
   const handleSaveBalanceTracking = async (quoteId, balanceTracking) => {
@@ -4789,10 +4851,14 @@ export default function App() {
         {currentView === 'home' ? (
           <HomePage
             onOpenQuotes={() => setCurrentView('dashboard')}
+            onOpenEvents={() => setCurrentView('events')}
             onOpenBalances={() => setCurrentView('balances')}
             onOpenAnalytics={() => setCurrentView('analytics')}
-            onOpenPayments={() => setCurrentView('payments')}
           />
+        ) : currentView === 'events' ? (
+          <EventManagement quotes={quotes} onBack={() => setCurrentView('home')} onOpenEvent={quote => { setSelectedQuote(quote); setCurrentView('event-detail'); }} />
+        ) : currentView === 'event-detail' && selectedQuote ? (
+          <EventDetail key={selectedQuote.id} quote={selectedQuote} onSave={handleSaveEventFormation} onBack={() => { setSelectedQuote(null); setCurrentView('events'); }} />
         ) : currentView === 'dashboard' ? (
           <Dashboard
             quotes={quotes}
@@ -4823,12 +4889,6 @@ export default function App() {
           />
         ) : currentView === 'analytics' ? (
           <Analytics quotes={quotes} onBack={() => setCurrentView('home')} />
-        ) : currentView === 'payments' ? (
-          <MusicianPayments
-            quotes={quotes}
-            onSave={handleSaveMusicianPayments}
-            onBack={() => setCurrentView('home')}
-          />
         ) : currentView === 'print' && selectedQuote ? (
           <PrintView
             quote={selectedQuote}
@@ -5009,20 +5069,14 @@ function Analytics({ quotes, onBack }) {
       </div>
 
       <div className="bg-white border border-slate-200 rounded-xl shadow-sm p-4 flex flex-col sm:flex-row sm:items-end gap-4">
-        <label className="block">
+        <div className="block">
           <span className="block text-xs font-medium text-slate-500 mb-1">Preventivi creati nel</span>
-          <select className="block w-full sm:w-44 px-3 py-2 border border-slate-300 rounded-lg bg-white" value={createdYear} onChange={(e) => setCreatedYear(e.target.value)}>
-            <option value="Tutti">Tutti gli anni</option>
-            {yearOptions.created.map(year => <option key={year} value={year}>{year}</option>)}
-          </select>
-        </label>
-        <label className="block">
+          <SearchableSelect className="w-full sm:w-44" label="Preventivi creati nel" value={createdYear} onChange={setCreatedYear} options={[{ value: 'Tutti', label: 'Tutti gli anni' }, ...yearOptions.created.map(year => ({ value: year, label: year }))]} />
+        </div>
+        <div className="block">
           <span className="block text-xs font-medium text-slate-500 mb-1">Eventi con data nel</span>
-          <select className="block w-full sm:w-44 px-3 py-2 border border-slate-300 rounded-lg bg-white" value={eventYear} onChange={(e) => setEventYear(e.target.value)}>
-            <option value="Tutti">Tutti gli anni</option>
-            {yearOptions.events.map(year => <option key={year} value={year}>{year}</option>)}
-          </select>
-        </label>
+          <SearchableSelect className="w-full sm:w-44" label="Eventi con data nel" value={eventYear} onChange={setEventYear} options={[{ value: 'Tutti', label: 'Tutti gli anni' }, ...yearOptions.events.map(year => ({ value: year, label: year }))]} />
+        </div>
         {(createdYear !== 'Tutti' || eventYear !== 'Tutti') && (
           <button type="button" onClick={() => { setCreatedYear('Tutti'); setEventYear('Tutti'); }} className="px-3 py-2 rounded-lg text-sm font-medium text-blue-600 hover:bg-blue-50 transition-colors">
             Azzera filtri

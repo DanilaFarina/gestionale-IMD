@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { getNextQuoteVersion } from './quoteVersions.js';
+import { getEventOverviewQuote, getNextQuoteVersion } from './quoteVersions.js';
 
 const quote = (id, groupId, version, status = 'In attesa') => ({
   id,
@@ -41,4 +41,18 @@ test('continua la progressione oltre la Z', () => {
   const original = quote('a', 'event', 1);
   const last = quote('z', 'event', 26);
   assert.equal(getNextQuoteVersion([original, last], original), 27);
+});
+
+test('la vista eventi sceglie il preventivo approvato anche se esistono versioni successive', () => {
+  const approved = quote('b', 'event', 2, 'Approvato');
+  assert.equal(getEventOverviewQuote([quote('c', 'event', 3), approved]), approved);
+});
+
+test('senza approvazione mostra la versione attiva più recente ed esclude gli archiviati', () => {
+  const older = quote('a', 'event', 1);
+  older.formData.contractData = {};
+  const latest = quote('b', 'event', 2);
+  const archived = quote('c', 'event', 3, 'Archiviato');
+  assert.equal(getEventOverviewQuote([older, latest, archived]), latest);
+  assert.equal(getEventOverviewQuote([archived]), undefined);
 });

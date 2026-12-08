@@ -1,5 +1,5 @@
 // Sincronizza gli eventi (gruppi di preventivi) con Google Calendar:
-// in attesa → "Opz. IMD {sigla tipo} {cliente}", approvato → stesso titolo senza "Opz.", tutto archiviato/eliminato → evento rimosso.
+// in attesa → "Opz. IMD {sigla tipo} {cliente}", approvato → nessuna operazione, tutto archiviato/eliminato → evento rimosso.
 // Chiamata dal trigger quotes_calendar_sync con { op, group_ids }, oppure a mano con { all: true }.
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4';
 import { importPKCS8, SignJWT } from 'npm:jose@5.9.6';
@@ -212,8 +212,6 @@ function buildEvent(q: Quote): Json | null {
   const address = c.indirizzoLocation || fd.address || (q.location && q.location !== 'Da definire' ? q.location : '');
   const location = [venue, address].filter(Boolean).join(', ');
 
-  const approved = q.status === 'Approvato';
-
   const frontman = String(c.nomeFrontman || fd.nomeFrontman || '').trim();
   // Formazione: una riga per musicista, "Nome – Strumento"
   const formazione = ((fd.formazione ?? []) as Json[])
@@ -231,7 +229,7 @@ function buildEvent(q: Quote): Json | null {
   ].filter(Boolean).join('\n');
 
   return {
-    summary: `${approved ? '' : 'Opz. '}${['IMD', eventTypeCode(q.type), client].filter(Boolean).join(' ')}`,
+    summary: `${['Opz.', 'IMD', eventTypeCode(q.type), client].filter(Boolean).join(' ')}`,
     location,
     description,
     ...timing,
@@ -257,6 +255,7 @@ async function syncGroup(groupId: string): Promise<string> {
   try {
     list = await loadGroup(groupId);
     const rep = pickRepresentative(list);
+    if (rep?.status === 'Approvato') return 'skipped-confirmed';
     const event = rep ? buildEvent(rep) : null;
 
     if (!rep || !event) { // niente di attivo, oppure data "Da definire"
@@ -267,7 +266,7 @@ async function syncGroup(groupId: string): Promise<string> {
 
     await upsertEvent(eventId, event);
     await saveSyncState(list, { google_event_id: eventId, calendar_synced_at: new Date().toISOString(), calendar_sync_error: null });
-    return rep.status === 'Approvato' ? 'confirmed' : 'option';
+    return 'option';
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.error('Sync fallita', groupId, message);
