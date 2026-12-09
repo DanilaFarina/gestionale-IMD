@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { getEventOverviewQuote, getNextQuoteVersion, sortEventsByDate } from './quoteVersions.js';
+import { getEventOverviewQuote, getGroupLastActivity, getNextQuoteVersion, getQuoteLastActivity, sortEventsByDate } from './quoteVersions.js';
 
 const quote = (id, groupId, version, status = 'In attesa') => ({
   id,
@@ -66,4 +66,13 @@ test('ordina gli eventi per data crescente, con le date mancanti in fondo', () =
     event('early', '2026-12-31'),
   ]);
   assert.deepEqual(sorted.map(item => item.id), ['early', 'contract', 'late', 'nodate']);
+});
+
+test('ordina per ultima creazione o modifica', () => {
+  const created = { formData: { _createdAt: '2026-12-01T10:00:00Z' } };
+  const edited = { formData: { _createdAt: '2026-11-01T10:00:00Z', _updatedAt: '2026-12-05T10:00:00Z' } };
+  assert.equal(getQuoteLastActivity(created), Date.parse('2026-12-01T10:00:00Z'));
+  assert.equal(getQuoteLastActivity(edited), Date.parse('2026-12-05T10:00:00Z'));
+  assert.equal(getGroupLastActivity([created, edited]), Date.parse('2026-12-05T10:00:00Z'));
+  assert.equal(getGroupLastActivity([{ formData: {} }]), 0);
 });

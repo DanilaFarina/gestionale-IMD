@@ -28,14 +28,3 @@ export function flattenFormazione(gruppi) {
     (musicisti.length ? musicisti : ['']).map(nome => ({ nome, strumento }))
   );
 }
-
-export function copyFormazione(source, destination) {
-  const { formazione, formazioneStrumenti, ...rest } = destination;
-  void formazione;
-  void formazioneStrumenti;
-  return {
-    ...rest,
-    ...('formazione' in source ? { formazione: source.formazione } : {}),
-    ...('formazioneStrumenti' in source ? { formazioneStrumenti: source.formazioneStrumenti } : {}),
-  };
-}

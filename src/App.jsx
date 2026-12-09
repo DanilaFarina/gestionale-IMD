@@ -16,10 +16,10 @@ import garamondBold from '@fontsource/eb-garamond/files/eb-garamond-latin-700-no
 import garamondExtrabold from '@fontsource/eb-garamond/files/eb-garamond-latin-800-normal.woff';
 import garamondItalic from '@fontsource/eb-garamond/files/eb-garamond-latin-400-italic.woff';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
-import { getEventOverviewQuote, getNextQuoteVersion, getQuoteGroupId, getQuoteVersion, pickGroupRepresentative, sortEventsByDate } from './quoteVersions';
+import { getEventOverviewQuote, getGroupLastActivity, getNextQuoteVersion, getQuoteLastActivity, getQuoteGroupId, getQuoteVersion, pickGroupRepresentative, sortEventsByDate } from './quoteVersions';
 import { getEventSummary } from './eventSummary';
 import { getContractOptionDefaults } from './contractDefaults';
-import { STRUMENTI, getStrumentiFormazione, flattenFormazione, copyFormazione } from './formazione';
+import { STRUMENTI, getStrumentiFormazione, flattenFormazione } from './formazione';
 import {
   Plus,
   Edit,
@@ -448,7 +448,7 @@ function EventsSummaryPDF({ rows, generatedOn }) {
   );
 }
 
-function EventManagement({ quotes, onBack, onOpenEvent }) {
+function EventManagement({ quotes, onBack }) {
   const events = sortEventsByDate([...groupQuotesByEvent(quotes).entries()]
     .map(([groupId, list]) => ({ groupId, quote: getEventOverviewQuote(list) }))
     .filter(event => event.quote));
@@ -477,7 +477,7 @@ function EventManagement({ quotes, onBack, onOpenEvent }) {
     <div className="space-y-6 animate-in fade-in duration-300">
       <div className="flex items-center gap-4">
         <button type="button" onClick={onBack} title="Torna alla home" aria-label="Torna alla home" className="p-2 hover:bg-slate-200 rounded-full transition-colors"><ArrowLeft size={22} className="text-slate-600" /></button>
-        <div className="flex-1"><h1 className="text-2xl font-bold tracking-tight text-slate-900">Gestionale eventi</h1><p className="text-slate-500 text-sm mt-0.5">Eventi in ordine di data. Clicca una riga per modificare strumenti, musicisti e compensi.</p></div>
+        <div className="flex-1"><h1 className="text-2xl font-bold tracking-tight text-slate-900">Gestionale eventi</h1><p className="text-slate-500 text-sm mt-0.5">Eventi in ordine di data, ricavati dai preventivi. Per modificare un evento modifica il suo preventivo.</p></div>
         <button type="button" onClick={downloadPdf} disabled={!events.length || pdfGenerating} className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg font-medium disabled:opacity-60"><Download size={18} />{pdfGenerating ? 'Generazione...' : 'Scarica PDF'}</button>
       </div>
       {events.length ? (
@@ -494,11 +494,10 @@ function EventManagement({ quotes, onBack, onOpenEvent }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {events.map(({ groupId, quote }, index) => {
+              {events.map(({ groupId }, index) => {
                 const { date, client, location, confirmed, frontman, formation } = summaries[index];
-                const open = () => onOpenEvent(quote);
                 return (
-                  <tr key={groupId} tabIndex={0} onClick={open} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }} className="align-top cursor-pointer hover:bg-blue-50/60 focus-visible:outline-2 focus-visible:outline-blue-600">
+                  <tr key={groupId} className="align-top">
                     <td className="px-5 py-4 whitespace-nowrap font-medium text-slate-900">{date}</td>
                     <td className="px-5 py-4 font-semibold text-slate-900">{client}</td>
                     <td className="px-5 py-4 text-slate-600">{location}</td>
@@ -525,50 +524,6 @@ function EventManagement({ quotes, onBack, onOpenEvent }) {
   );
 }
 
-function EventDetail({ quote, onBack, onSave }) {
-  const [gruppi, setGruppi] = useState(() => getStrumentiFormazione(quote.formData || {}));
-  const [initialGruppi, setInitialGruppi] = useState(() => JSON.stringify(getStrumentiFormazione(quote.formData || {})));
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const dirty = JSON.stringify(gruppi) !== initialGruppi;
-  const contract = quote.formData?.contractData || {};
-
-  const goBack = () => {
-    if (!dirty || window.confirm('Ci sono modifiche non salvate. Vuoi uscire senza salvarle?')) onBack();
-  };
-  const save = async event => {
-    event.preventDefault();
-    setSaving(true);
-    try {
-      await onSave(quote.id, gruppi);
-      setInitialGruppi(JSON.stringify(gruppi));
-      setSaved(true);
-    } catch (error) {
-      console.error('Errore salvataggio formazione evento:', error);
-      alert(`Errore nel salvataggio: ${error.message}`);
-    } finally {
-      setSaving(false);
-    }
-  };
-  return (
-    <div className="space-y-6 animate-in fade-in duration-300">
-      <div className="flex items-center gap-4">
-        <button type="button" onClick={goBack} aria-label="Torna agli eventi" className="p-2 hover:bg-slate-200 rounded-full transition-colors"><ArrowLeft size={22} /></button>
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900">{contract.nomeCliente || quote.client || 'Evento'}</h1>
-          <p className="text-sm text-slate-500">{contract.nomeLocation || quote.formData?.nomeLocation || quote.location || 'Location da definire'}</p>
-        </div>
-      </div>
-      <form onSubmit={save} className="max-w-3xl bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
-        <div><h2 className="font-semibold text-slate-800">Strumenti, musicisti e compensi</h2><p className="text-sm text-slate-500 mt-1">I compensi non modificano il calcolo del preventivo.</p></div>
-        <FormationEditor gruppi={gruppi} showCompensi onChange={update => { setGruppi(update); setSaved(false); }} />
-        <button type="submit" disabled={saving} className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg font-medium disabled:opacity-70"><Save size={18} />{saving ? 'Salvataggio...' : 'Salva formazione e compensi'}</button>
-        {saved && !dirty && <p role="status" className="text-sm text-emerald-700">Modifiche salvate.</p>}
-      </form>
-    </div>
-  );
-}
-
 function Dashboard({ quotes, calendarSync, onApprove, onArchive, onRestore, onDelete, onEdit, onDuplicate, onUseAsTemplate, onCreateNew, onCreateBlankContract, onPrint, onCreateContract, onBackHome }) {
   const [clientFilter, setClientFilter] = useState('');
   const [locationFilter, setLocationFilter] = useState('');
@@ -587,11 +542,7 @@ function Dashboard({ quotes, calendarSync, onApprove, onArchive, onRestore, onDe
     setDateFrom('');
     setDateTo('');
   };
-  const sortedQuotes = [...quotes].sort((a, b) => {
-    const dateA = Date.parse(getQuoteCreatedAt(a)) || 0;
-    const dateB = Date.parse(getQuoteCreatedAt(b)) || 0;
-    return dateB - dateA;
-  });
+  const sortedQuotes = [...quotes].sort((a, b) => getQuoteLastActivity(b) - getQuoteLastActivity(a));
 
   // Gli eventi con un preventivo approvato sono confermati: le altre versioni non compaiono tra gli opzionali
   const confirmedGroupIds = new Set(quotes.filter(quote => quote.status === 'Approvato').map(getQuoteGroupId));
@@ -623,7 +574,7 @@ function Dashboard({ quotes, calendarSync, onApprove, onArchive, onRestore, onDe
   // Una riga per evento; i preventivi dello stesso evento stanno in un sotto-elenco espandibile
   const eventGroups = [...groupQuotesByEvent(filteredQuotes).entries()]
     .map(([groupId, list]) => ({ groupId, list, representative: pickGroupRepresentative(list) }))
-    .sort((a, b) => (Date.parse(getQuoteCreatedAt(b.list[b.list.length - 1])) || 0) - (Date.parse(getQuoteCreatedAt(a.list[a.list.length - 1])) || 0));
+    .sort((a, b) => getGroupLastActivity(b.list) - getGroupLastActivity(a.list));
 
   const tableRows = eventGroups.flatMap(({ groupId, list, representative }) => {
     if (list.length === 1) return [{ kind: 'single', quote: list[0] }];
@@ -1203,6 +1154,10 @@ function QuoteForm({ onCancel, onSave, onAutosave, initialData, isTemplate = fal
   const [autosaveStatus, setAutosaveStatus] = useState('idle'); // idle | pending | saving | saved | error
   const autosaveTimeoutRef = useRef(null);
   const autosaveMountedRef = useRef(false);
+  // Distinguono le modifiche dell'utente da quelle automatiche (prezzo benzina, distanza):
+  // solo le prime aggiornano la data di ultima modifica usata per ordinare i preventivi.
+  const autoUpdateRef = useRef(false);
+  const userEditedRef = useRef(false);
 
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target;
@@ -1273,6 +1228,7 @@ function QuoteForm({ onCancel, onSave, onAutosave, initialData, isTemplate = fal
             if (matches) {
               const price = parseFloat(matches[0].replace(',', '.'));
               if (price > 1.0 && price < 3.0) {
+                autoUpdateRef.current = true;
                 setFormData(prev => ({ ...prev, prezzoBenzina: price }));
                 setPrezzoAutoFetched(true);
                 return;
@@ -1291,6 +1247,7 @@ function QuoteForm({ onCancel, onSave, onAutosave, initialData, isTemplate = fal
   const calcolaDistanza = useCallback(async (destinazione) => {
     if (!destinazione || destinazione.trim().length < 3) {
       setManualDistanceOverride(false);
+      autoUpdateRef.current = true;
       setFormData(prev => ({ ...prev, distanzaKm: 0 }));
       setDistanzaError('');
       return;
@@ -1314,6 +1271,7 @@ function QuoteForm({ onCancel, onSave, onAutosave, initialData, isTemplate = fal
       if (routeData.routes?.length > 0) {
         const km = Math.round(routeData.routes[0].distance / 1000);
         setManualDistanceOverride(false);
+        autoUpdateRef.current = true;
         setFormData(prev => ({ ...prev, distanzaKm: km }));
       } else {
         setDistanzaError('Percorso non trovato');
@@ -1343,6 +1301,7 @@ function QuoteForm({ onCancel, onSave, onAutosave, initialData, isTemplate = fal
       if (formData.address) {
         calcolaDistanza(formData.address);
       } else {
+        autoUpdateRef.current = true;
         setFormData(prev => ({ ...prev, distanzaKm: 0 }));
         setDistanzaError('');
       }
@@ -1493,7 +1452,8 @@ function QuoteForm({ onCancel, onSave, onAutosave, initialData, isTemplate = fal
         ...formData,
         _quoteGroupId: quoteGroupId,
         _quoteVersion: Number(formData._quoteVersion) || 1,
-        _createdAt: formData._createdAt || new Date().toISOString()
+        _createdAt: formData._createdAt || new Date().toISOString(),
+        ...(userEditedRef.current ? { _updatedAt: new Date().toISOString() } : {})
       }
     };
   };
@@ -1513,6 +1473,8 @@ function QuoteForm({ onCancel, onSave, onAutosave, initialData, isTemplate = fal
       autosaveMountedRef.current = true;
       return;
     }
+    if (autoUpdateRef.current) autoUpdateRef.current = false;
+    else userEditedRef.current = true;
     if (!onAutosave || !formData.client) return;
 
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -4525,14 +4487,13 @@ export default function App() {
     const quote = quotes.find(q => q.id === id);
     if (!quote) return;
     const groupId = getQuoteGroupId(quote);
-    const source = getEventOverviewQuote(quotes.filter(q => getQuoteGroupId(q) === groupId));
     const previouslyApproved = quotes.filter(q => q.id !== id && q.status === 'Approvato' && getQuoteGroupId(q) === groupId);
     if (previouslyApproved.length > 0 && !window.confirm('Sei sicuro di voler cambiare il preventivo approvato? Quello attualmente approvato tornerà "In attesa".')) {
       return;
     }
     const demotedIds = previouslyApproved.map(q => q.id);
     const applyStatuses = (list) => list.map(q => {
-      if (q.id === id) return { ...q, status: 'Approvato', formData: source && source.id !== id ? copyFormazione(source.formData || {}, q.formData || {}) : q.formData };
+      if (q.id === id) return { ...q, status: 'Approvato' };
       if (demotedIds.includes(q.id)) return { ...q, status: 'In attesa' };
       return q;
     });
@@ -4541,12 +4502,12 @@ export default function App() {
       const updated = applyStatuses(quotes);
       setQuotes(updated); devSave(updated); return;
     }
-    const { error } = await supabase.rpc('approve_quote_with_formation', { p_id: id, p_source_id: source?.id || id });
+    const { error } = await supabase.rpc('approve_quote', { p_id: id });
     if (error) {
       alert('Errore: ' + error.message);
       return;
     }
-    await fetchQuotes();
+    setQuotes(applyStatuses(quotes));
     scheduleCalendarSyncRefresh();
   };
 
@@ -4652,10 +4613,10 @@ export default function App() {
       return;
     }
     const {
-      _editId, _editStatus, _quoteGroupId, _quoteVersion, _createdAt, contractData, musicianPayments,
+      _editId, _editStatus, _quoteGroupId, _quoteVersion, _createdAt, _updatedAt, contractData, musicianPayments,
       ...templateFields
     } = quote.formData;
-    void _editId; void _editStatus; void _quoteGroupId; void _quoteVersion; void _createdAt; void contractData; void musicianPayments;
+    void _editId; void _editStatus; void _quoteGroupId; void _quoteVersion; void _createdAt; void _updatedAt; void contractData; void musicianPayments;
     setTemplateData({
       ...templateFields,
       ...(Array.isArray(templateFields.formazioneStrumenti) ? {
@@ -4791,7 +4752,7 @@ export default function App() {
     const existing = quotes.find(q => q.id === quoteId);
     const quote = existing || (selectedQuote?.id === quoteId ? selectedQuote : null);
     if (!quote) return;
-    const mergedFormData = { ...(quote.formData || {}), contractData };
+    const mergedFormData = { ...(quote.formData || {}), contractData, _updatedAt: new Date().toISOString() };
     // Per i contratti bianchi i dati di elenco seguono quelli del contratto
     const updatedQuote = quote.formData?._isBlankContract
       ? {
@@ -4820,26 +4781,6 @@ export default function App() {
       : [...current, updatedQuote]);
     setSelectedQuote(prev => prev && prev.id === quoteId ? updatedQuote : prev);
     scheduleCalendarSyncRefresh();
-  };
-
-  const handleSaveEventFormation = async (quoteId, formazioneStrumenti) => {
-    const quote = quotes.find(item => item.id === quoteId);
-    if (!quote) throw new Error('Evento non trovato.');
-    const updatedQuote = {
-      ...quote,
-      formData: { ...(quote.formData || {}), formazioneStrumenti, formazione: flattenFormazione(formazioneStrumenti) },
-    };
-    if (import.meta.env.DEV) {
-      const updated = quotes.map(item => item.id === quoteId ? updatedQuote : item);
-      setQuotes(updated);
-      devSave(updated);
-    } else {
-      const { error } = await supabase.from('quotes').update({ form_data: updatedQuote.formData }).eq('id', quoteId).select('id').single();
-      if (error) throw error;
-      setQuotes(current => current.map(item => item.id === quoteId ? updatedQuote : item));
-      scheduleCalendarSyncRefresh();
-    }
-    setSelectedQuote(updatedQuote);
   };
 
   const handleSaveBalanceTracking = async (quoteId, balanceTracking) => {
@@ -4928,9 +4869,7 @@ export default function App() {
             onOpenAnalytics={() => setCurrentView('analytics')}
           />
         ) : currentView === 'events' ? (
-          <EventManagement quotes={quotes} onBack={() => setCurrentView('home')} onOpenEvent={quote => { setSelectedQuote(quote); setCurrentView('event-detail'); }} />
-        ) : currentView === 'event-detail' && selectedQuote ? (
-          <EventDetail key={selectedQuote.id} quote={selectedQuote} onSave={handleSaveEventFormation} onBack={() => { setSelectedQuote(null); setCurrentView('events'); }} />
+          <EventManagement quotes={quotes} onBack={() => setCurrentView('home')} />
         ) : currentView === 'dashboard' ? (
           <Dashboard
             quotes={quotes}

@@ -4,6 +4,11 @@ export const getQuoteVersion = (quote) => Number(quote.formData?._quoteVersion) 
 const statusPriority = { 'Approvato': 0, 'In attesa': 1, 'Archiviato': 2 };
 const createdAt = (quote) => Date.parse(quote.formData?._createdAt || '') || 0;
 
+// Ultima creazione o modifica del preventivo, per mettere in cima gli ultimi toccati
+export const getQuoteLastActivity = (quote) =>
+  Math.max(createdAt(quote), Date.parse(quote.formData?._updatedAt || '') || 0);
+export const getGroupLastActivity = (list) => Math.max(0, ...list.map(getQuoteLastActivity));
+
 export const pickGroupRepresentative = (list) => [...list].sort((a, b) =>
   (statusPriority[a.status] ?? 3) - (statusPriority[b.status] ?? 3)
   || Number(Boolean(b.formData?.contractData)) - Number(Boolean(a.formData?.contractData))
