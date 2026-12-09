@@ -448,11 +448,11 @@ function EventsSummaryPDF({ rows, generatedOn }) {
   );
 }
 
-function EventManagement({ quotes, onBack }) {
+function EventManagement({ quotes, lineups, onBack, onOpenEvent }) {
   const events = sortEventsByDate([...groupQuotesByEvent(quotes).entries()]
     .map(([groupId, list]) => ({ groupId, quote: getEventOverviewQuote(list) }))
     .filter(event => event.quote));
-  const summaries = events.map(event => getEventSummary(event.quote));
+  const summaries = events.map(event => getEventSummary(event.quote, lineups[event.groupId]));
   const [pdfGenerating, setPdfGenerating] = useState(false);
 
   const downloadPdf = async () => {
@@ -477,7 +477,7 @@ function EventManagement({ quotes, onBack }) {
     <div className="space-y-6 animate-in fade-in duration-300">
       <div className="flex items-center gap-4">
         <button type="button" onClick={onBack} title="Torna alla home" aria-label="Torna alla home" className="p-2 hover:bg-slate-200 rounded-full transition-colors"><ArrowLeft size={22} className="text-slate-600" /></button>
-        <div className="flex-1"><h1 className="text-2xl font-bold tracking-tight text-slate-900">Gestionale eventi</h1><p className="text-slate-500 text-sm mt-0.5">Eventi in ordine di data, ricavati dai preventivi. Per modificare un evento modifica il suo preventivo.</p></div>
+        <div className="flex-1"><h1 className="text-2xl font-bold tracking-tight text-slate-900">Gestionale eventi</h1><p className="text-slate-500 text-sm mt-0.5">Eventi in ordine di data. Clicca una riga per modificare musicisti e compensi: le modifiche non cambiano preventivi e contratti.</p></div>
         <button type="button" onClick={downloadPdf} disabled={!events.length || pdfGenerating} className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg font-medium disabled:opacity-60"><Download size={18} />{pdfGenerating ? 'Generazione...' : 'Scarica PDF'}</button>
       </div>
       {events.length ? (
@@ -495,9 +495,10 @@ function EventManagement({ quotes, onBack }) {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {events.map(({ groupId }, index) => {
+                const open = () => onOpenEvent(groupId);
                 const { date, client, location, confirmed, frontman, formation } = summaries[index];
                 return (
-                  <tr key={groupId} className="align-top">
+                  <tr key={groupId} tabIndex={0} onClick={open} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }} className="align-top cursor-pointer hover:bg-blue-50/60 focus-visible:outline-2 focus-visible:outline-blue-600">
                     <td className="px-5 py-4 whitespace-nowrap font-medium text-slate-900">{date}</td>
                     <td className="px-5 py-4 font-semibold text-slate-900">{client}</td>
                     <td className="px-5 py-4 text-slate-600">{location}</td>
@@ -520,6 +521,64 @@ function EventManagement({ quotes, onBack }) {
       ) : (
         <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">Nessun evento da mostrare.</div>
       )}
+    </div>
+  );
+}
+
+// Formazione e compensi dell'evento: si salvano a parte (event_lineups), mai nel preventivo
+function EventDetail({ quote, lineup, onBack, onSave }) {
+  const fromQuote = () => getStrumentiFormazione(quote.formData || {});
+  const [gruppi, setGruppi] = useState(() => lineup || fromQuote());
+  const [savedGruppi, setSavedGruppi] = useState(() => JSON.stringify(lineup || fromQuote()));
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const dirty = JSON.stringify(gruppi) !== savedGruppi;
+  const contract = quote.formData?.contractData || {};
+
+  const goBack = () => {
+    if (!dirty || window.confirm('Ci sono modifiche non salvate. Vuoi uscire senza salvarle?')) onBack();
+  };
+  const reloadFromQuote = () => {
+    if (window.confirm('Sostituire musicisti e compensi con la formazione del preventivo? Le modifiche diventano definitive solo quando salvi.')) {
+      setGruppi(fromQuote());
+      setSaved(false);
+    }
+  };
+  const save = async event => {
+    event.preventDefault();
+    setSaving(true);
+    try {
+      await onSave(gruppi);
+      setSavedGruppi(JSON.stringify(gruppi));
+      setSaved(true);
+    } catch (error) {
+      console.error('Errore salvataggio formazione evento:', error);
+      alert(`Errore nel salvataggio: ${error.message}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <div className="space-y-6 animate-in fade-in duration-300">
+      <div className="flex items-center gap-4">
+        <button type="button" onClick={goBack} aria-label="Torna agli eventi" className="p-2 hover:bg-slate-200 rounded-full transition-colors"><ArrowLeft size={22} /></button>
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">{contract.nomeCliente || quote.client || 'Evento'}</h1>
+          <p className="text-sm text-slate-500">{contract.nomeLocation || quote.formData?.nomeLocation || quote.location || 'Location da definire'}</p>
+        </div>
+      </div>
+      <form onSubmit={save} className="max-w-3xl bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
+        <div>
+          <h2 className="font-semibold text-slate-800">Musicisti e compensi</h2>
+          <p className="text-sm text-slate-500 mt-1">{lineup ? 'Formazione salvata nel gestionale eventi.' : 'Precompilata dal preventivo.'} Le modifiche restano qui: preventivo e contratto non cambiano.</p>
+        </div>
+        <FormationEditor gruppi={gruppi} showCompensi onChange={update => { setGruppi(update); setSaved(false); }} />
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="submit" disabled={saving} className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg font-medium disabled:opacity-70"><Save size={18} />{saving ? 'Salvataggio...' : 'Salva musicisti e compensi'}</button>
+          <button type="button" onClick={reloadFromQuote} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-medium">Ricarica dal preventivo</button>
+        </div>
+        {saved && !dirty && <p role="status" className="text-sm text-emerald-700">Modifiche salvate.</p>}
+      </form>
     </div>
   );
 }
@@ -4220,6 +4279,8 @@ function ContractForm({ quote, onBack, onSave }) {
 const DEV_KEY = 'imd_quotes_dev';
 const devLoad = () => { try { return JSON.parse(localStorage.getItem(DEV_KEY) || '[]'); } catch { return []; } };
 const devSave = (q) => localStorage.setItem(DEV_KEY, JSON.stringify(q));
+const DEV_LINEUPS_KEY = 'imd_event_lineups_dev';
+const devLoadLineups = () => { try { return JSON.parse(localStorage.getItem(DEV_LINEUPS_KEY) || '{}'); } catch { return {}; } };
 
 function BalanceManagement({ quotes, onBack, onSave, onOpenContract }) {
   const contractQuotes = useMemo(() => [...groupQuotesByEvent(quotes).values()]
@@ -4390,6 +4451,8 @@ export default function App() {
   const [authLoading, setAuthLoading] = useState(true);
   const [quotes, setQuotes] = useState([]);
   const [calendarSync, setCalendarSync] = useState({});
+  const [eventLineups, setEventLineups] = useState({});
+  const [selectedEventGroupId, setSelectedEventGroupId] = useState(null);
   const calendarSyncRefreshTimeout = useRef(null);
 
   // Gestione delle pagine principali e dei flussi di preventivo/contratto.
@@ -4456,6 +4519,34 @@ export default function App() {
     }
   }, []);
 
+  // Formazioni del Gestionale eventi, per gruppo evento (tabella separata dai preventivi)
+  const fetchEventLineups = useCallback(async () => {
+    if (import.meta.env.DEV) {
+      setEventLineups(devLoadLineups());
+      return;
+    }
+    if (!supabase) return;
+    const { data, error } = await supabase.from('event_lineups').select('group_id, formazione_strumenti');
+    if (error) {
+      console.error('Errore caricamento formazioni eventi:', error);
+      return;
+    }
+    setEventLineups(Object.fromEntries(data.map(row => [row.group_id, row.formazione_strumenti])));
+  }, []);
+
+  const handleSaveEventLineup = async (groupId, formazioneStrumenti) => {
+    if (import.meta.env.DEV) {
+      const updated = { ...eventLineups, [groupId]: formazioneStrumenti };
+      localStorage.setItem(DEV_LINEUPS_KEY, JSON.stringify(updated));
+      setEventLineups(updated);
+      return;
+    }
+    const { error } = await supabase.from('event_lineups')
+      .upsert({ group_id: groupId, formazione_strumenti: formazioneStrumenti, updated_at: new Date().toISOString() }, { onConflict: 'group_id' });
+    if (error) throw error;
+    setEventLineups(current => ({ ...current, [groupId]: formazioneStrumenti }));
+  };
+
   const scheduleCalendarSyncRefresh = useCallback(() => {
     if (import.meta.env.DEV) return;
     if (calendarSyncRefreshTimeout.current) clearTimeout(calendarSyncRefreshTimeout.current);
@@ -4470,9 +4561,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    if (import.meta.env.DEV || session) fetchQuotes();
-  }, [session, fetchQuotes]);
+    if (import.meta.env.DEV || session) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      fetchQuotes();
+      fetchEventLineups();
+    }
+  }, [session, fetchQuotes, fetchEventLineups]);
 
   const handleLogout = async () => {
     await supabase.auth.signOut();
@@ -4803,6 +4897,10 @@ export default function App() {
     setQuotes(current => current.map(item => item.id === quoteId ? updatedQuote : item));
   };
 
+  const selectedEventQuote = selectedEventGroupId
+    ? getEventOverviewQuote(quotes.filter(quote => getQuoteGroupId(quote) === selectedEventGroupId))
+    : null;
+
   // Schermata di caricamento iniziale / login
   if (authLoading) {
     return (
@@ -4869,7 +4967,9 @@ export default function App() {
             onOpenAnalytics={() => setCurrentView('analytics')}
           />
         ) : currentView === 'events' ? (
-          <EventManagement quotes={quotes} onBack={() => setCurrentView('home')} />
+          <EventManagement quotes={quotes} lineups={eventLineups} onBack={() => setCurrentView('home')} onOpenEvent={groupId => { setSelectedEventGroupId(groupId); setCurrentView('event-detail'); }} />
+        ) : currentView === 'event-detail' && selectedEventQuote ? (
+          <EventDetail key={selectedEventGroupId} quote={selectedEventQuote} lineup={eventLineups[selectedEventGroupId]} onSave={gruppi => handleSaveEventLineup(selectedEventGroupId, gruppi)} onBack={() => { setSelectedEventGroupId(null); setCurrentView('events'); }} />
         ) : currentView === 'dashboard' ? (
           <Dashboard
             quotes={quotes}

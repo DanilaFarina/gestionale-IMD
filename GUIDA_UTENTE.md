@@ -11,7 +11,7 @@ Regola fondamentale: **per ogni evento può essere approvato un solo preventivo.
 
 ## Gestionale eventi
 
-Dalla home apri **Gestionale eventi** per consultare cliente, location, data, stato, frontman e formazione. L'icona verde indica un evento approvato, quella gialla un evento in attesa. Per ogni evento viene mostrato il preventivo approvato oppure, se non esiste, la versione non archiviata più recente; gli eventi con soli preventivi archiviati non compaiono. La pagina è di sola consultazione: i dati vengono dal preventivo, quindi per cambiarli modifica il preventivo. Con **Scarica PDF** scarichi il riepilogo.
+Dalla home apri **Gestionale eventi** per consultare cliente, location, data, stato, frontman e formazione. L'icona verde indica un evento approvato, quella gialla un evento in attesa. Per ogni evento viene mostrato il preventivo approvato oppure, se non esiste, la versione non archiviata più recente; gli eventi con soli preventivi archiviati non compaiono. Seleziona un evento per modificare musicisti e compensi, anche quando è in attesa, e premi **Salva musicisti e compensi**. Queste modifiche restano nel Gestionale eventi: **non cambiano né il preventivo né il contratto** (e nemmeno il calendario). Finché non salvi, la scheda mostra la formazione del preventivo; dopo il primo salvataggio vale quella del Gestionale eventi, e con **Ricarica dal preventivo** puoi ripartire dalla formazione del preventivo. Con **Scarica PDF** scarichi il riepilogo.
 
 ## 2. Dashboard
 
@@ -98,7 +98,7 @@ Disponibile per un preventivo **approvato** (icona documento). È precompilato d
 
 ## 6. Pagamenti
 
-Per ora i compensi dei musicisti non si modificano dall'app. I dati già salvati restano nel preventivo.
+I compensi si inseriscono nella scheda dell'evento nel **Gestionale eventi**, accanto a ciascun musicista. Non modificano il calcolo del preventivo né il contratto.
 
 ## 7. Analisi
 
