@@ -16,7 +16,8 @@ import garamondBold from '@fontsource/eb-garamond/files/eb-garamond-latin-700-no
 import garamondExtrabold from '@fontsource/eb-garamond/files/eb-garamond-latin-800-normal.woff';
 import garamondItalic from '@fontsource/eb-garamond/files/eb-garamond-latin-400-italic.woff';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
-import { getEventDate, getEventOverviewQuote, getNextQuoteVersion, getQuoteGroupId, getQuoteVersion, pickGroupRepresentative, sortEventsByDate } from './quoteVersions';
+import { getEventOverviewQuote, getNextQuoteVersion, getQuoteGroupId, getQuoteVersion, pickGroupRepresentative, sortEventsByDate } from './quoteVersions';
+import { getEventSummary } from './eventSummary';
 import { getContractOptionDefaults } from './contractDefaults';
 import { STRUMENTI, getStrumentiFormazione, flattenFormazione, copyFormazione } from './formazione';
 import {
@@ -37,6 +38,7 @@ import {
   User,
   Briefcase,
   Printer,
+  Download,
   Car,
   LogOut,
   Mail,
@@ -397,16 +399,86 @@ function HomePage({ onOpenQuotes, onOpenEvents, onOpenBalances, onOpenAnalytics 
   );
 }
 
+const eventsPdfStyles = StyleSheet.create({
+  page: { padding: 28, fontFamily: 'Roboto', fontSize: 9, color: '#1e293b' },
+  title: { fontSize: 16, fontWeight: 'bold', marginBottom: 2 },
+  subtitle: { fontSize: 9, color: '#64748b', marginBottom: 12 },
+  headerRow: { flexDirection: 'row', backgroundColor: '#e2e8f0', borderBottomWidth: 1, borderColor: '#94a3b8' },
+  row: { flexDirection: 'row', borderBottomWidth: 0.5, borderColor: '#cbd5e1' },
+  cell: { padding: 5 },
+  headerText: { fontWeight: 'bold', fontSize: 8, textTransform: 'uppercase' },
+  confirmed: { color: '#15803d', fontWeight: 'bold' },
+  pending: { color: '#b45309', fontWeight: 'bold' },
+});
+
+const EVENTS_PDF_COLUMNS = [
+  { key: 'date', label: 'Data', width: '10%' },
+  { key: 'client', label: 'Cliente', width: '17%' },
+  { key: 'location', label: 'Luogo', width: '19%' },
+  { key: 'status', label: 'Stato', width: '10%' },
+  { key: 'frontman', label: 'Frontman', width: '14%' },
+  { key: 'formation', label: 'Strumenti e musicisti', width: '30%' },
+];
+
+function EventsSummaryPDF({ rows, generatedOn }) {
+  return (
+    <Document title="Riepilogo eventi">
+      <Page size="A4" orientation="landscape" style={eventsPdfStyles.page}>
+        <Text style={eventsPdfStyles.title}>Riepilogo eventi</Text>
+        <Text style={eventsPdfStyles.subtitle}>Generato il {generatedOn}</Text>
+        <View style={eventsPdfStyles.headerRow} fixed>
+          {EVENTS_PDF_COLUMNS.map(column => (
+            <View key={column.key} style={[eventsPdfStyles.cell, { width: column.width }]}><Text style={eventsPdfStyles.headerText}>{column.label}</Text></View>
+          ))}
+        </View>
+        {rows.map((row, index) => (
+          <View key={index} style={eventsPdfStyles.row} wrap={false}>
+            <View style={[eventsPdfStyles.cell, { width: EVENTS_PDF_COLUMNS[0].width }]}><Text>{row.date}</Text></View>
+            <View style={[eventsPdfStyles.cell, { width: EVENTS_PDF_COLUMNS[1].width }]}><Text style={{ fontWeight: 'bold' }}>{row.client}</Text></View>
+            <View style={[eventsPdfStyles.cell, { width: EVENTS_PDF_COLUMNS[2].width }]}><Text>{row.location}</Text></View>
+            <View style={[eventsPdfStyles.cell, { width: EVENTS_PDF_COLUMNS[3].width }]}><Text style={row.confirmed ? eventsPdfStyles.confirmed : eventsPdfStyles.pending}>{row.confirmed ? 'Confermato' : 'In attesa'}</Text></View>
+            <View style={[eventsPdfStyles.cell, { width: EVENTS_PDF_COLUMNS[4].width }]}><Text>{row.frontman}</Text></View>
+            <View style={[eventsPdfStyles.cell, { width: EVENTS_PDF_COLUMNS[5].width }]}>
+              {row.formation.length ? row.formation.map((line, i) => <Text key={i}>{line}</Text>) : <Text>Formazione da definire</Text>}
+            </View>
+          </View>
+        ))}
+      </Page>
+    </Document>
+  );
+}
+
 function EventManagement({ quotes, onBack, onOpenEvent }) {
   const events = sortEventsByDate([...groupQuotesByEvent(quotes).entries()]
     .map(([groupId, list]) => ({ groupId, quote: getEventOverviewQuote(list) }))
     .filter(event => event.quote));
+  const summaries = events.map(event => getEventSummary(event.quote));
+  const [pdfGenerating, setPdfGenerating] = useState(false);
+
+  const downloadPdf = async () => {
+    setPdfGenerating(true);
+    try {
+      const blob = await pdf(<EventsSummaryPDF rows={summaries} generatedOn={new Date().toLocaleDateString('it-IT')} />).toBlob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Riepilogo_eventi_${new Date().toISOString().slice(0, 10)}.pdf`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      console.error('Errore generazione riepilogo eventi:', err);
+      alert('Errore nella generazione del PDF: ' + err.message);
+    } finally {
+      setPdfGenerating(false);
+    }
+  };
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
       <div className="flex items-center gap-4">
         <button type="button" onClick={onBack} title="Torna alla home" aria-label="Torna alla home" className="p-2 hover:bg-slate-200 rounded-full transition-colors"><ArrowLeft size={22} className="text-slate-600" /></button>
-        <div><h1 className="text-2xl font-bold tracking-tight text-slate-900">Gestionale eventi</h1><p className="text-slate-500 text-sm mt-0.5">Eventi in ordine di data. Clicca una riga per modificare strumenti, musicisti e compensi.</p></div>
+        <div className="flex-1"><h1 className="text-2xl font-bold tracking-tight text-slate-900">Gestionale eventi</h1><p className="text-slate-500 text-sm mt-0.5">Eventi in ordine di data. Clicca una riga per modificare strumenti, musicisti e compensi.</p></div>
+        <button type="button" onClick={downloadPdf} disabled={!events.length || pdfGenerating} className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg font-medium disabled:opacity-60"><Download size={18} />{pdfGenerating ? 'Generazione...' : 'Scarica PDF'}</button>
       </div>
       {events.length ? (
         <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-x-auto">
@@ -422,35 +494,23 @@ function EventManagement({ quotes, onBack, onOpenEvent }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {events.map(({ groupId, quote }) => {
-                const fd = quote.formData || {};
-                const contract = fd.contractData || {};
-                const approved = quote.status === 'Approvato';
-                const formazione = getStrumentiFormazione(fd);
-                const eventDate = getEventDate(quote);
-                const displayDate = eventDate ? eventDate.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$3/$2/$1') : 'Da definire';
+              {events.map(({ groupId, quote }, index) => {
+                const { date, client, location, confirmed, frontman, formation } = summaries[index];
                 const open = () => onOpenEvent(quote);
                 return (
                   <tr key={groupId} tabIndex={0} onClick={open} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }} className="align-top cursor-pointer hover:bg-blue-50/60 focus-visible:outline-2 focus-visible:outline-blue-600">
-                    <td className="px-5 py-4 whitespace-nowrap font-medium text-slate-900">{displayDate}</td>
-                    <td className="px-5 py-4 font-semibold text-slate-900">{contract.nomeCliente || quote.client || 'Cliente da definire'}</td>
-                    <td className="px-5 py-4 text-slate-600">{contract.nomeLocation || fd.nomeLocation || contract.indirizzoLocation || fd.address || quote.location || 'Da definire'}</td>
+                    <td className="px-5 py-4 whitespace-nowrap font-medium text-slate-900">{date}</td>
+                    <td className="px-5 py-4 font-semibold text-slate-900">{client}</td>
+                    <td className="px-5 py-4 text-slate-600">{location}</td>
                     <td className="px-5 py-4 whitespace-nowrap">
-                      <span className={`inline-flex items-center gap-1.5 font-medium ${approved ? 'text-green-700' : 'text-amber-700'}`}>
-                        {approved ? <CheckCircle size={16} aria-hidden="true" /> : <Clock size={16} aria-hidden="true" />}
-                        {approved ? 'Confermato' : 'In attesa'}
+                      <span className={`inline-flex items-center gap-1.5 font-medium ${confirmed ? 'text-green-700' : 'text-amber-700'}`}>
+                        {confirmed ? <CheckCircle size={16} aria-hidden="true" /> : <Clock size={16} aria-hidden="true" />}
+                        {confirmed ? 'Confermato' : 'In attesa'}
                       </span>
                     </td>
-                    <td className="px-5 py-4 text-slate-700">{contract.nomeFrontman || fd.nomeFrontman || 'Da definire'}</td>
+                    <td className="px-5 py-4 text-slate-700">{frontman}</td>
                     <td className="px-5 py-4 text-slate-700">
-                      {formazione.length ? (
-                        <ul className="space-y-1">
-                          {formazione.map((gruppo, index) => {
-                            const musicisti = gruppo.musicisti.filter(nome => nome.trim());
-                            return <li key={index}><span className="font-medium">{gruppo.strumento || 'Strumento da definire'}:</span> {musicisti.length ? musicisti.join(', ') : 'Musicisti da definire'}</li>;
-                          })}
-                        </ul>
-                      ) : <span className="text-slate-500">Formazione da definire</span>}
+                      {formation.length ? <ul className="space-y-1">{formation.map((line, i) => <li key={i}>{line}</li>)}</ul> : <span className="text-slate-500">Formazione da definire</span>}
                     </td>
                   </tr>
                 );
