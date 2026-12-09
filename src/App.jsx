@@ -16,7 +16,7 @@ import garamondBold from '@fontsource/eb-garamond/files/eb-garamond-latin-700-no
 import garamondExtrabold from '@fontsource/eb-garamond/files/eb-garamond-latin-800-normal.woff';
 import garamondItalic from '@fontsource/eb-garamond/files/eb-garamond-latin-400-italic.woff';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
-import { getEventOverviewQuote, getNextQuoteVersion, getQuoteGroupId, getQuoteVersion, pickGroupRepresentative } from './quoteVersions';
+import { getEventDate, getEventOverviewQuote, getNextQuoteVersion, getQuoteGroupId, getQuoteVersion, pickGroupRepresentative, sortEventsByDate } from './quoteVersions';
 import { getContractOptionDefaults } from './contractDefaults';
 import { STRUMENTI, getStrumentiFormazione, flattenFormazione, copyFormazione } from './formazione';
 import {
@@ -398,53 +398,65 @@ function HomePage({ onOpenQuotes, onOpenEvents, onOpenBalances, onOpenAnalytics 
 }
 
 function EventManagement({ quotes, onBack, onOpenEvent }) {
-  const events = [...groupQuotesByEvent(quotes).entries()]
+  const events = sortEventsByDate([...groupQuotesByEvent(quotes).entries()]
     .map(([groupId, list]) => ({ groupId, quote: getEventOverviewQuote(list) }))
-    .filter(event => event.quote);
+    .filter(event => event.quote));
 
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
       <div className="flex items-center gap-4">
         <button type="button" onClick={onBack} title="Torna alla home" aria-label="Torna alla home" className="p-2 hover:bg-slate-200 rounded-full transition-colors"><ArrowLeft size={22} className="text-slate-600" /></button>
-        <div><h1 className="text-2xl font-bold tracking-tight text-slate-900">Gestionale eventi</h1><p className="text-slate-500 text-sm mt-0.5">Stato e formazione degli eventi.</p></div>
+        <div><h1 className="text-2xl font-bold tracking-tight text-slate-900">Gestionale eventi</h1><p className="text-slate-500 text-sm mt-0.5">Eventi in ordine di data. Clicca una riga per modificare strumenti, musicisti e compensi.</p></div>
       </div>
       {events.length ? (
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
-          {events.map(({ groupId, quote }) => {
-            const fd = quote.formData || {};
-            const contract = fd.contractData || {};
-            const approved = quote.status === 'Approvato';
-            const formazione = getStrumentiFormazione(fd);
-            const eventDate = contract.dataEvento || quote.date || 'Da definire';
-            const displayDate = eventDate.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$3/$2/$1');
-            return (
-              <button type="button" key={groupId} onClick={() => onOpenEvent(quote)} className="w-full text-left bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-4 hover:border-blue-300 focus-visible:outline-2 focus-visible:outline-blue-600">
-                <div className="flex items-start justify-between gap-4">
-                  <div>
-                    <h2 className="text-lg font-semibold text-slate-900">{contract.nomeCliente || quote.client || 'Cliente da definire'}</h2>
-                    <p className="text-sm text-slate-500">{contract.nomeLocation || fd.nomeLocation || contract.indirizzoLocation || fd.address || quote.location || 'Location da definire'}</p>
-                    <p className="mt-1 text-sm text-slate-500">Data: {displayDate}</p>
-                  </div>
-                  <span className={`inline-flex items-center gap-1.5 text-sm font-medium whitespace-nowrap ${approved ? 'text-green-700' : 'text-amber-700'}`}>
-                    {approved ? <CheckCircle size={18} aria-hidden="true" /> : <Clock size={18} aria-hidden="true" />}
-                    {approved ? 'Approvato' : 'In attesa'}
-                  </span>
-                </div>
-                <p className="text-sm text-slate-700"><span className="font-semibold">Frontman:</span> {contract.nomeFrontman || fd.nomeFrontman || 'Da definire'}</p>
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-700 mb-2">Strumenti e musicisti</h3>
-                  {formazione.length ? (
-                    <ul className="space-y-2">
-                      {formazione.map((gruppo, index) => {
-                        const musicisti = gruppo.musicisti.filter(nome => nome.trim());
-                        return <li key={index} className="text-sm text-slate-700"><span className="font-medium">{gruppo.strumento || 'Strumento da definire'}:</span> {musicisti.length ? musicisti.join(', ') : 'Musicisti da definire'}</li>;
-                      })}
-                    </ul>
-                  ) : <p className="text-sm text-slate-500">Formazione da definire</p>}
-                </div>
-              </button>
-            );
-          })}
+        <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+              <tr>
+                <th className="px-5 py-3">Data</th>
+                <th className="px-5 py-3">Cliente</th>
+                <th className="px-5 py-3">Luogo</th>
+                <th className="px-5 py-3">Stato</th>
+                <th className="px-5 py-3">Frontman</th>
+                <th className="px-5 py-3">Strumenti e musicisti</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {events.map(({ groupId, quote }) => {
+                const fd = quote.formData || {};
+                const contract = fd.contractData || {};
+                const approved = quote.status === 'Approvato';
+                const formazione = getStrumentiFormazione(fd);
+                const eventDate = getEventDate(quote);
+                const displayDate = eventDate ? eventDate.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$3/$2/$1') : 'Da definire';
+                const open = () => onOpenEvent(quote);
+                return (
+                  <tr key={groupId} tabIndex={0} onClick={open} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }} className="align-top cursor-pointer hover:bg-blue-50/60 focus-visible:outline-2 focus-visible:outline-blue-600">
+                    <td className="px-5 py-4 whitespace-nowrap font-medium text-slate-900">{displayDate}</td>
+                    <td className="px-5 py-4 font-semibold text-slate-900">{contract.nomeCliente || quote.client || 'Cliente da definire'}</td>
+                    <td className="px-5 py-4 text-slate-600">{contract.nomeLocation || fd.nomeLocation || contract.indirizzoLocation || fd.address || quote.location || 'Da definire'}</td>
+                    <td className="px-5 py-4 whitespace-nowrap">
+                      <span className={`inline-flex items-center gap-1.5 font-medium ${approved ? 'text-green-700' : 'text-amber-700'}`}>
+                        {approved ? <CheckCircle size={16} aria-hidden="true" /> : <Clock size={16} aria-hidden="true" />}
+                        {approved ? 'Confermato' : 'In attesa'}
+                      </span>
+                    </td>
+                    <td className="px-5 py-4 text-slate-700">{contract.nomeFrontman || fd.nomeFrontman || 'Da definire'}</td>
+                    <td className="px-5 py-4 text-slate-700">
+                      {formazione.length ? (
+                        <ul className="space-y-1">
+                          {formazione.map((gruppo, index) => {
+                            const musicisti = gruppo.musicisti.filter(nome => nome.trim());
+                            return <li key={index}><span className="font-medium">{gruppo.strumento || 'Strumento da definire'}:</span> {musicisti.length ? musicisti.join(', ') : 'Musicisti da definire'}</li>;
+                          })}
+                        </ul>
+                      ) : <span className="text-slate-500">Formazione da definire</span>}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       ) : (
         <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">Nessun evento da mostrare.</div>

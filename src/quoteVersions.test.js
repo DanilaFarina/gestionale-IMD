@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { getEventOverviewQuote, getNextQuoteVersion } from './quoteVersions.js';
+import { getEventOverviewQuote, getNextQuoteVersion, sortEventsByDate } from './quoteVersions.js';
 
 const quote = (id, groupId, version, status = 'In attesa') => ({
   id,
@@ -55,4 +55,15 @@ test('senza approvazione mostra la versione attiva più recente ed esclude gli a
   const archived = quote('c', 'event', 3, 'Archiviato');
   assert.equal(getEventOverviewQuote([older, latest, archived]), latest);
   assert.equal(getEventOverviewQuote([archived]), undefined);
+});
+
+test('ordina gli eventi per data crescente, con le date mancanti in fondo', () => {
+  const event = (id, date, dataEvento) => ({ id, quote: { date, formData: dataEvento ? { contractData: { dataEvento } } : {} } });
+  const sorted = sortEventsByDate([
+    event('nodate', 'Da definire'),
+    event('late', '2027-03-10'),
+    event('contract', '2027-09-01', '05/02/2027'),
+    event('early', '2026-12-31'),
+  ]);
+  assert.deepEqual(sorted.map(item => item.id), ['early', 'contract', 'late', 'nodate']);
 });
