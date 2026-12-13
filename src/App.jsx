@@ -16,7 +16,7 @@ import garamondBold from '@fontsource/eb-garamond/files/eb-garamond-latin-700-no
 import garamondExtrabold from '@fontsource/eb-garamond/files/eb-garamond-latin-800-normal.woff';
 import garamondItalic from '@fontsource/eb-garamond/files/eb-garamond-latin-400-italic.woff';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
-import { getEventOverviewQuote, getGroupLastActivity, getNextQuoteVersion, getQuoteLastActivity, getQuoteGroupId, getQuoteVersion, pickGroupRepresentative, sortEventsByDate } from './quoteVersions';
+import { getEventDate, getEventOverviewQuote, getGroupLastActivity, getNextQuoteVersion, getQuoteLastActivity, getQuoteGroupId, getQuoteVersion, pickGroupRepresentative } from './quoteVersions';
 import { getEventOverview, getEventSummary } from './eventSummary';
 import { getEventSections, getMomentLineups, serializeMomentLineups } from './eventLineup';
 import { calculateQuote, roundPrice } from './quoteCalc';
@@ -59,7 +59,8 @@ import {
   ChevronDown,
   ChevronRight,
   Home,
-  ArrowRight
+  ArrowRight,
+  RefreshCw
 } from 'lucide-react';
 
 // Font standard (Times-Roman/Helvetica) non rendono correttamente gli accenti: registriamo font Unicode reali
@@ -432,17 +433,79 @@ function EventsSummaryPDF({ rows, generatedOn }) {
   );
 }
 
-function EventManagement({ quotes, lineups, onBack, onOpenEvent }) {
-  const events = sortEventsByDate([...groupQuotesByEvent(quotes).entries()]
-    .map(([groupId, list]) => ({ groupId, quote: getEventOverviewQuote(list) }))
-    .filter(event => event.quote));
-  const summaries = events.map(event => getEventSummary(event.quote, lineups[event.groupId]));
+const CONFIRMED_FILTERS = [['all', 'Tutti'], ['confirmed', 'Confermati'], ['pending', 'In attesa']];
+const SOURCE_FILTERS = [['all', 'Tutti'], ['ftm', 'Fix The Music'], ['other', 'Altri']];
+
+const formatIsoDate = value => {
+  const [year, month, day] = String(value || '').split('-');
+  return year && month && day ? `${day}/${month}/${year}` : 'Da definire';
+};
+
+// Evento prenotato su FixTheMusic (tabella ftm_events): sempre confermato, senza frontman né formazione
+const getFtmEventRow = event => ({
+  key: `ftm-${event.event_ref}`,
+  isoDate: event.enquiry_date || '',
+  date: formatIsoDate(event.enquiry_date),
+  client: event.enquiry_client_name || 'Cliente da definire',
+  location: event.enquiry_location || 'Da definire',
+  confirmed: true,
+  frontman: '—',
+  type: '—',
+  moments: event.enquiry_from && event.enquiry_to ? [`${event.enquiry_from.slice(0, 5)}–${event.enquiry_to.slice(0, 5)}`] : [],
+  isFtm: true,
+});
+
+function FilterSelect({ label, value, onChange, options }) {
+  return (
+    <label className="flex items-center gap-2 text-sm font-medium text-slate-600">
+      {label}
+      <select value={value} onChange={event => onChange(event.target.value)} className="px-3 py-2 border border-slate-300 rounded-lg bg-white text-sm text-slate-800 focus:ring-blue-500 focus:border-blue-500">
+        {options.map(([optionValue, optionLabel]) => <option key={optionValue} value={optionValue}>{optionLabel}</option>)}
+      </select>
+    </label>
+  );
+}
+
+function EventManagement({ quotes, lineups, ftmEvents, onRefreshFtmEvents, onBack, onOpenEvent }) {
+  const [ftmRefreshing, setFtmRefreshing] = useState(false);
+  const [ftmRefreshMessage, setFtmRefreshMessage] = useState(null);
+  const [confirmedFilter, setConfirmedFilter] = useState('all');
+  const [sourceFilter, setSourceFilter] = useState('all');
+  const rows = [
+    ...[...groupQuotesByEvent(quotes).entries()]
+      .map(([groupId, list]) => ({ groupId, quote: getEventOverviewQuote(list) }))
+      .filter(event => event.quote)
+      .map(({ groupId, quote }) => {
+        const summary = getEventSummary(quote, lineups[groupId]);
+        return { ...summary, key: groupId, groupId, summary, isoDate: getEventDate(quote) || '', isFtm: Boolean(quote.formData?.usaCommFTM) };
+      }),
+    ...ftmEvents.map(getFtmEventRow),
+  ].sort((a, b) => (a.isoDate || '9999').localeCompare(b.isoDate || '9999'));
+  const visibleRows = rows.filter(row =>
+    (confirmedFilter === 'all' || row.confirmed === (confirmedFilter === 'confirmed'))
+    && (sourceFilter === 'all' || row.isFtm === (sourceFilter === 'ftm')));
   const [pdfGenerating, setPdfGenerating] = useState(false);
+  // Il riepilogo PDF usa servizio e formazione, che gli eventi FixTheMusic non hanno
+  const pdfRows = visibleRows.filter(row => row.summary).map(row => row.summary);
+
+  const refreshFtmEvents = async () => {
+    setFtmRefreshing(true);
+    setFtmRefreshMessage(null);
+    try {
+      const count = await onRefreshFtmEvents();
+      setFtmRefreshMessage({ error: false, text: `Aggiornato: ${count} eventi Fix The Music futuri.` });
+    } catch (err) {
+      console.error('Errore aggiornamento eventi FixTheMusic:', err);
+      setFtmRefreshMessage({ error: true, text: `Aggiornamento non riuscito: ${err.message}` });
+    } finally {
+      setFtmRefreshing(false);
+    }
+  };
 
   const downloadPdf = async () => {
     setPdfGenerating(true);
     try {
-      const blob = await pdf(<EventsSummaryPDF rows={summaries} generatedOn={new Date().toLocaleDateString('it-IT')} />).toBlob();
+      const blob = await pdf(<EventsSummaryPDF rows={pdfRows} generatedOn={new Date().toLocaleDateString('it-IT')} />).toBlob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -461,10 +524,20 @@ function EventManagement({ quotes, lineups, onBack, onOpenEvent }) {
     <div className="space-y-6 animate-in fade-in duration-300">
       <div className="flex items-center gap-4">
         <button type="button" onClick={onBack} title="Torna alla home" aria-label="Torna alla home" className="p-2 hover:bg-slate-200 rounded-full transition-colors"><ArrowLeft size={22} className="text-slate-600" /></button>
-        <div className="flex-1"><h1 className="text-2xl font-bold tracking-tight text-slate-900">Gestionale eventi</h1><p className="text-slate-500 text-sm mt-0.5">Eventi in ordine di data. Clicca una riga per modificare musicisti e compensi: le modifiche non cambiano preventivi e contratti.</p></div>
-        <button type="button" onClick={downloadPdf} disabled={!events.length || pdfGenerating} className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg font-medium disabled:opacity-60"><Download size={18} />{pdfGenerating ? 'Generazione...' : 'Scarica PDF'}</button>
+        <div className="flex-1"><h1 className="text-2xl font-bold tracking-tight text-slate-900">Gestionale eventi</h1><p className="text-slate-500 text-sm mt-0.5">Eventi in ordine di data. Clicca una riga per modificare musicisti e compensi: le modifiche non cambiano preventivi e contratti. Gli eventi Fix The Music prenotati non hanno scheda.</p></div>
+        <button type="button" onClick={downloadPdf} disabled={!pdfRows.length || pdfGenerating} className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg font-medium disabled:opacity-60"><Download size={18} />{pdfGenerating ? 'Generazione...' : 'Scarica PDF'}</button>
       </div>
-      {events.length ? (
+      <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+        <FilterSelect label="Stato" value={confirmedFilter} onChange={setConfirmedFilter} options={CONFIRMED_FILTERS} />
+        <FilterSelect label="Provenienza" value={sourceFilter} onChange={setSourceFilter} options={SOURCE_FILTERS} />
+        <div className="flex items-center gap-3 md:ml-auto">
+          {ftmRefreshMessage && <p role="status" className={`text-sm ${ftmRefreshMessage.error ? 'text-red-700' : 'text-slate-500'}`}>{ftmRefreshMessage.text}</p>}
+          <button type="button" onClick={refreshFtmEvents} disabled={!onRefreshFtmEvents || ftmRefreshing} title={onRefreshFtmEvents ? undefined : 'Non disponibile in modalità sviluppo'} className="flex items-center gap-2 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-60">
+            <RefreshCw size={16} className={ftmRefreshing ? 'animate-spin' : ''} aria-hidden="true" />{ftmRefreshing ? 'Aggiornamento...' : 'Aggiorna eventi Fix The Music'}
+          </button>
+        </div>
+      </div>
+      {visibleRows.length ? (
         <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
@@ -479,13 +552,21 @@ function EventManagement({ quotes, lineups, onBack, onOpenEvent }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {events.map(({ groupId }, index) => {
-                const open = () => onOpenEvent(groupId);
-                const { date, client, location, confirmed, frontman, type, moments } = summaries[index];
+              {visibleRows.map(({ key, groupId, date, client, location, confirmed, frontman, type, moments, isFtm }) => {
+                const open = groupId ? () => onOpenEvent(groupId) : undefined;
                 return (
-                  <tr key={groupId} tabIndex={0} onClick={open} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }} className="align-top cursor-pointer hover:bg-blue-50/60 focus-visible:outline-2 focus-visible:outline-blue-600">
+                  <tr
+                    key={key}
+                    tabIndex={open ? 0 : undefined}
+                    onClick={open}
+                    onKeyDown={open && (event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } })}
+                    className={`align-top ${open ? 'cursor-pointer hover:bg-blue-50/60 focus-visible:outline-2 focus-visible:outline-blue-600' : ''}`}
+                  >
                     <td className="px-5 py-4 whitespace-nowrap font-medium text-slate-900">{date}</td>
-                    <td className="px-5 py-4 font-semibold text-slate-900">{client}</td>
+                    <td className="px-5 py-4 font-semibold text-slate-900">
+                      {client}
+                      {isFtm && <span className="ml-2 inline-block rounded-full bg-violet-100 px-2 py-0.5 text-xs font-semibold text-violet-700">Fix The Music</span>}
+                    </td>
                     <td className="px-5 py-4 text-slate-600">{location}</td>
                     <td className="px-5 py-4 whitespace-nowrap">
                       <span className={`inline-flex items-center gap-1.5 font-medium ${confirmed ? 'text-green-700' : 'text-amber-700'}`}>
@@ -505,7 +586,7 @@ function EventManagement({ quotes, lineups, onBack, onOpenEvent }) {
           </table>
         </div>
       ) : (
-        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">Nessun evento da mostrare.</div>
+        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center text-sm text-slate-500">{rows.length ? 'Nessun evento corrisponde ai filtri.' : 'Nessun evento da mostrare.'}</div>
       )}
     </div>
   );
@@ -4436,6 +4517,7 @@ export default function App() {
   const [quotes, setQuotes] = useState([]);
   const [calendarSync, setCalendarSync] = useState({});
   const [eventLineups, setEventLineups] = useState({});
+  const [ftmEvents, setFtmEvents] = useState([]);
   const [selectedEventGroupId, setSelectedEventGroupId] = useState(null);
   const calendarSyncRefreshTimeout = useRef(null);
 
@@ -4518,6 +4600,27 @@ export default function App() {
     setEventLineups(Object.fromEntries(data.map(row => [row.group_id, row.formazione_strumenti])));
   }, []);
 
+  const fetchFtmEvents = useCallback(async () => {
+    if (import.meta.env.DEV || !supabase) return;
+    const { data, error } = await supabase.from('ftm_events').select('*').order('enquiry_date', { ascending: true });
+    if (error) {
+      console.error('Errore caricamento eventi FixTheMusic:', error);
+      return;
+    }
+    setFtmEvents(data);
+  }, []);
+
+  // Chiede alla Edge Function di rileggere da FixTheMusic gli eventi futuri prenotati, poi ricarica la tabella
+  const handleRefreshFtmEvents = async () => {
+    const { data, error } = await supabase.functions.invoke('sync-ftm-events');
+    if (error) {
+      const body = await error.context?.json?.().catch(() => null);
+      throw new Error(body?.error || error.message);
+    }
+    await fetchFtmEvents();
+    return data.count;
+  };
+
   const handleSaveEventLineup = async (groupId, formazioneStrumenti) => {
     if (import.meta.env.DEV) {
       const updated = { ...eventLineups, [groupId]: formazioneStrumenti };
@@ -4549,12 +4652,14 @@ export default function App() {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       fetchQuotes();
       fetchEventLineups();
+      fetchFtmEvents();
     }
-  }, [session, fetchQuotes, fetchEventLineups]);
+  }, [session, fetchQuotes, fetchEventLineups, fetchFtmEvents]);
 
   const handleLogout = async () => {
     await supabase.auth.signOut();
     setQuotes([]);
+    setFtmEvents([]);
     setCalendarSync({});
     setCurrentView('dashboard');
     setSelectedQuote(null);
@@ -4951,7 +5056,7 @@ export default function App() {
             onOpenAnalytics={() => setCurrentView('analytics')}
           />
         ) : currentView === 'events' ? (
-          <EventManagement quotes={quotes} lineups={eventLineups} onBack={() => setCurrentView('home')} onOpenEvent={groupId => { setSelectedEventGroupId(groupId); setCurrentView('event-detail'); }} />
+          <EventManagement quotes={quotes} lineups={eventLineups} ftmEvents={ftmEvents} onRefreshFtmEvents={import.meta.env.DEV || !supabase ? undefined : handleRefreshFtmEvents} onBack={() => setCurrentView('home')} onOpenEvent={groupId => { setSelectedEventGroupId(groupId); setCurrentView('event-detail'); }} />
         ) : currentView === 'event-detail' && selectedEventQuote ? (
           <EventDetail key={selectedEventGroupId} quote={selectedEventQuote} lineup={eventLineups[selectedEventGroupId]} onSave={gruppi => handleSaveEventLineup(selectedEventGroupId, gruppi)} onBack={() => { setSelectedEventGroupId(null); setCurrentView('events'); }} />
         ) : currentView === 'dashboard' ? (
