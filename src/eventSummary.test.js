@@ -70,6 +70,7 @@ test('il riepilogo della scheda evento raccoglie prezzo, commissioni, orari, spe
   assert.equal(overview.breakdown.servicesTotal, 1200);
   assert.deepEqual(overview.breakdown.expenses.map(({ label }) => label), ['Pernottamento']);
   assert.deepEqual(overview.commissions.map(({ label, percent }) => [label, percent]), [['Wedding planner', 10]]);
+  assert.deepEqual(overview.otherCosts.map(({ label }) => label), ['Wedding planner', 'Pernottamento']);
   assert.ok(overview.commissions[0].amount > 0);
   assert.deepEqual(overview.times, { setup: '18:00–19:30', event: '20:00 – 01:00' });
   assert.deepEqual(overview.expenses.accommodation, { nights: 1, pricePerNight: 80, people: 4, total: 320 });
@@ -167,4 +168,10 @@ test('acconto: importo del contratto (o del preventivo) e se è stato pagato; ne
   assert.deepEqual(getEventDeposit({ formData: { acconto: 500, contractData: { importoAcconto: '' } } }), { amount: 500, paid: false });
   assert.equal(getEventDeposit({ formData: { acconto: 500, contractData: { importoAcconto: 0 } } }), null);
   assert.equal(getEventDeposit({ formData: {} }), null);
+});
+
+test('la maggiorazione agenzia del preventivo non è tra le commissioni: l\'agenzia guadagna ciò che resta', () => {
+  const overview = getEventOverview({ total: 1500, formData: { usaMaggAgenzia: true, percMaggAgenzia: 25, numMusicisti: 3, cachetMusicista: 300 } });
+  assert.deepEqual(overview.commissions, []);
+  assert.deepEqual(overview.otherCosts, []);
 });

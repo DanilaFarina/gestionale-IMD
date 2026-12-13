@@ -18,7 +18,7 @@ import garamondItalic from '@fontsource/eb-garamond/files/eb-garamond-latin-400-
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { getEventDate, getEventOverviewQuote, getGroupLastActivity, getNextQuoteVersion, getQuoteLastActivity, getQuoteGroupId, getQuoteVersion, pickGroupRepresentative } from './quoteVersions';
 import { getEventDeposit, getEventOverview, getEventPrices, getEventSummary, getFtmEventPrices, getFtmEventQuote, getFtmEventSummary, getFtmGroupId } from './eventSummary';
-import { buildPayoutSummary } from './eventPayouts';
+import { buildPayoutSummary, getAgencyProfit, getPayoutTotal } from './eventPayouts';
 import { FEE_ROLES, getEventPeople, getEventSections, getExtraFees, getMomentLineups, getPersonFees, getRoleFees, getSavedFees, getTravelRefund, getUnassignedRoleFees, renameFees, serializeMomentLineups } from './eventLineup';
 import { calculateQuote, roundPrice } from './quoteCalc';
 import { getOrarioComplessivo, hasMomentContent, hasSetupContent } from './quoteProgram';
@@ -649,9 +649,11 @@ function FtmEventOverview({ event }) {
   );
 }
 
-function EventOverview({ overview }) {
-  const { prices, deposit, breakdown, commissions, times, expenses, distance } = overview;
+function EventOverview({ overview, payoutTotal }) {
+  const { prices, otherCosts, deposit, breakdown, commissions, times, expenses, distance } = overview;
   const { accommodation, cars, travelCost } = expenses;
+  const total = prices.contract ?? prices.gross;
+  const profit = getAgencyProfit(total, payoutTotal, otherCosts);
   return (
     <section aria-label="Riepilogo evento" className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
       <h2 className="font-semibold text-slate-800">Riepilogo</h2>
@@ -677,6 +679,12 @@ function EventOverview({ overview }) {
           {commissions.length
             ? commissions.map(({ label, percent, amount }) => <p key={label}>{label}: {percent}% ({formatEuro(amount)})</p>)
             : <p className="text-slate-500">Nessuna commissione</p>}
+        </SummaryItem>
+        <SummaryItem icon={Wallet} label="Utile per agenzia">
+          <p className="flex justify-between gap-3"><span>Totale evento</span><span>{formatEuro(total)}</span></p>
+          <p className="flex justify-between gap-3"><span>− Compensi</span><span>{formatEuro(payoutTotal)}</span></p>
+          {otherCosts.map(({ label, amount }) => <p key={label} className="flex justify-between gap-3"><span>− {label}</span><span>{formatEuro(amount)}</span></p>)}
+          <p className={`flex justify-between gap-3 border-t border-slate-300 pt-1 font-bold ${profit < 0 ? 'text-red-700' : ''}`}><span>= Utile</span><span>{formatEuro(profit)}</span></p>
         </SummaryItem>
         <SummaryItem icon={Clock} label="Orari">
           <p>Evento: {times.event || 'Da definire'}</p>
@@ -753,6 +761,10 @@ function EventDetail({ quote, ftmEvent, lineup, onBack, onSave }) {
   const dirty = currentState !== savedState;
   const contract = quote.formData?.contractData || {};
 
+  const payoutPeople = people.map(person => {
+    const refund = getTravelRefund(person, compensi, quote.formData);
+    return { name: person.name, fees: getPersonFees(person, compensi, quote.formData), travel: refund.active ? Number(refund.amount) || 0 : 0 };
+  });
   // Riepilogo di quanto dare a ciascuno, dallo stato corrente della scheda (anche non ancora salvato)
   const showPayouts = () => {
     const prices = ftmEvent ? null : getEventPrices(quote);
@@ -760,10 +772,7 @@ function EventDetail({ quote, ftmEvent, lineup, onBack, onSave }) {
       date: ftmEvent ? ftmEvent.enquiry_date : getEventDate(quote),
       location: ftmEvent ? ftmEvent.enquiry_location : getEventSummary(quote).location,
       type: ftmEvent ? '' : quote.type,
-      people: people.map(person => {
-        const refund = getTravelRefund(person, compensi, quote.formData);
-        return { name: person.name, fees: getPersonFees(person, compensi, quote.formData), travel: refund.active ? Number(refund.amount) || 0 : 0 };
-      }),
+      people: payoutPeople,
       extraFees,
       total: prices ? (prices.contract ?? prices.gross) : null,
       deposit: ftmEvent ? null : getEventDeposit(quote),
@@ -855,7 +864,7 @@ function EventDetail({ quote, ftmEvent, lineup, onBack, onSave }) {
         </div>
       </div>
       <div className="max-w-4xl space-y-6">
-        {ftmEvent ? <FtmEventOverview event={ftmEvent} /> : <EventOverview overview={getEventOverview(quote)} />}
+        {ftmEvent ? <FtmEventOverview event={ftmEvent} /> : <EventOverview overview={getEventOverview(quote)} payoutTotal={getPayoutTotal({ people: payoutPeople, extraFees })} />}
         <form onSubmit={save} className="space-y-4">
           <div>
             <h2 className="font-semibold text-slate-800">{ftmEvent ? 'Momenti e musicisti' : 'Musicisti per momento'}</h2>

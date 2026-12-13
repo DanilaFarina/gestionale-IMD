@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPayoutSummary, formatLongDate } from './eventPayouts.js';
+import { buildPayoutSummary, formatLongDate, getAgencyProfit, getPayoutTotal } from './eventPayouts.js';
 
 const fees = (overrides = {}) => ({ cachet: '', dj: '', eventCoordinator: '', service: '', extra: '', ...overrides });
 
@@ -9,7 +9,7 @@ test('la data è scritta per esteso e una data non valida resta com\'è', () => 
   assert.equal(formatLongDate('da definire'), 'da definire');
 });
 
-test('il riepilogo elenca i compensi per ruolo, spese viaggio, cachet raggruppati, divisioni e quanto resta', () => {
+test('il riepilogo da mandare alle persone elenca compensi, divisioni e acconto, senza utile né costi interni', () => {
   const text = buildPayoutSummary({
     date: '2026-06-13',
     location: 'Argentario',
@@ -50,8 +50,8 @@ test('il riepilogo elenca i compensi per ruolo, spese viaggio, cachet raggruppat
     'Cerimonia: 200€',
     '',
     'Acconto 1000€ (già pagato)',
-    'Totale evento 3500€ - compensi 2400€ = resta 1100€',
   ].join('\n'));
+  assert.ok(!/utile|commission|Totale evento/i.test(text));
 });
 
 test('cachet diversi restano righe separate; senza incasso noto mancano ricevuto e resto', () => {
@@ -64,4 +64,12 @@ test('cachet diversi restano righe separate; senza incasso noto mancano ricevuto
   assert.match(text, /^\*\*EVENTO Roma\*\*/);
   assert.match(text, /Cachet Anna: 250€\nCachet Luca: 300€/);
   assert.ok(!text.includes('da ricevere') && !text.includes('resta'));
+});
+
+test('l\'utile per l\'agenzia è il totale meno compensi e costi', () => {
+  const people = [{ name: 'Anna', fees: fees({ cachet: '300', dj: '50' }), travel: 20 }];
+  const payouts = getPayoutTotal({ people, extraFees: [{ voce: 'Cerimonia', compenso: '100' }] });
+  assert.equal(payouts, 470);
+  assert.equal(getAgencyProfit(1000, payouts, [{ label: 'Wedding planner', amount: 100 }]), 430);
+  assert.equal(getAgencyProfit(300, payouts), -170);
 });

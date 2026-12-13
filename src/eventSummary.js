@@ -124,13 +124,19 @@ export function getEventOverview(quote) {
   const commissions = [
     fd.usaCommWP && { label: 'Wedding planner', percent: n(fd.percCommWP), amount: Math.round(calc.commissioneWPVal) },
     fd.usaCommFTM && { label: 'Fix The Music', percent: n(fd.percCommFTM), amount: Math.round(calc.commissioneFTMVal) },
-    fd.usaMaggAgenzia && { label: 'Maggiorazione agenzia', percent: n(fd.percMaggAgenzia), amount: Math.round(calc.maggiorazioneAgenziaVal) },
   ].filter(Boolean);
   const moments = getEventMoments(quote);
   const setup = hasSetupContent(fd.montaggio) ? formatTimes(fd.montaggio) : '';
 
+  // Costi dell'evento oltre ai compensi: la commissione dell'agenzia non c'è, è l'utile che resta
+  const otherCosts = [
+    ...commissions.map(({ label, amount }) => ({ label, amount })),
+    ...(fd.usaPernottamento && calc.costoPernottamento > 0 ? [{ label: 'Pernottamento', amount: calc.costoPernottamento }] : []),
+  ];
+
   return {
     prices: getEventPrices(quote),
+    otherCosts,
     deposit: getEventDeposit(quote),
     breakdown: getCostBreakdown(fd, calc),
     commissions,
