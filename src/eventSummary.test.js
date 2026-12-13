@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { getEventSummary } from './eventSummary.js';
+import { getEventOverview, getEventPrices, getEventSummary } from './eventSummary.js';
 
 test('il riepilogo evento non espone i compensi dei musicisti', () => {
   const summary = getEventSummary({
@@ -11,7 +11,6 @@ test('il riepilogo evento non espone i compensi dei musicisti', () => {
       nomeFrontman: 'Joe Valentino',
       formazioneStrumenti: [
         { strumento: 'Sax tenore', musicisti: ['Anna', ' '], compensi: ['250', '100'] },
-        { strumento: '', musicisti: [] },
       ],
     },
   });
@@ -21,13 +20,97 @@ test('il riepilogo evento non espone i compensi dei musicisti', () => {
     location: 'Da definire',
     confirmed: true,
     frontman: 'Joe Valentino',
-    formation: ['Sax tenore: Anna', 'Strumento da definire: Musicisti da definire'],
+    type: 'Da definire',
+    moments: [],
+    service: [],
+    formation: ['Anna'],
   });
   assert.ok(!JSON.stringify(summary).includes('250'));
 });
 
-test('la formazione del gestionale eventi ha la precedenza su quella del preventivo', () => {
-  const quote = { formData: { formazioneStrumenti: [{ strumento: 'Arpa', musicisti: ['Luca'] }] } };
-  assert.deepEqual(getEventSummary(quote).formation, ['Arpa: Luca']);
-  assert.deepEqual(getEventSummary(quote, [{ strumento: 'Sax tenore', musicisti: ['Anna'], compensi: ['250'] }]).formation, ['Sax tenore: Anna']);
+test('il riepilogo mostra tipo abbreviato e momenti dell\'evento', () => {
+  const summary = getEventSummary({
+    type: 'Compleanno',
+    formData: {
+      momenti: [
+        { titolo: 'Cena', inizio: '20:00', fine: '22:00' },
+        { titolo: '', inizio: '', fine: '' },
+        { titolo: 'Dj set', inizio: '23:00', fine: '' },
+      ],
+    },
+  });
+  assert.equal(summary.type, 'COMPL');
+  assert.deepEqual(summary.moments, ['Cena (20:00–22:00)', 'Dj set (23:00)']);
+  assert.equal(getEventSummary({ type: 'Matrimonio' }).type, 'MAT');
+  assert.equal(getEventSummary({ type: 'Aziendale' }).type, 'AZI');
+  assert.equal(getEventSummary({ type: 'Concerto' }).type, 'CON');
+});
+
+test('il riepilogo della scheda evento raccoglie prezzo, commissioni, orari, spese e distanza', () => {
+  const overview = getEventOverview({
+    total: 2000,
+    prezzoLordo: 3300,
+    formData: {
+      momenti: [{ titolo: 'Cena', inizio: '20:00', fine: '22:00' }, { titolo: 'Festa', inizio: '22:30', fine: '01:00' }],
+      montaggio: { attivo: true, inizio: '18:00', fine: '19:30' },
+      numMusicisti: 4,
+      cachetMusicista: 300,
+      usaCommWP: true,
+      percCommWP: 10,
+      usaPernottamento: true,
+      numNotti: 1,
+      prezzoPerNotte: 80,
+      usaTrasferta: true,
+      distanzaKm: 100,
+      andataRitorno: true,
+      numMacchine: 2,
+    },
+  });
+  assert.deepEqual(overview.prices, { source: 'quote', final: 2000, gross: 3300, net: 2150 });
+  assert.deepEqual(overview.commissions.map(({ label, percent }) => [label, percent]), [['Wedding planner', 10]]);
+  assert.ok(overview.commissions[0].amount > 0);
+  assert.deepEqual(overview.times, { setup: '18:00–19:30', event: '20:00 – 01:00' });
+  assert.deepEqual(overview.expenses.accommodation, { nights: 1, pricePerNight: 80, people: 4, total: 320 });
+  assert.equal(overview.expenses.cars, 2);
+  assert.deepEqual(overview.distance, { km: 100, roundTrip: true });
+});
+
+test('senza trasferta, pernottamento e commissioni il riepilogo non riporta spese né distanza', () => {
+  const overview = getEventOverview({ total: 1500, formData: { usaTrasferta: false, distanzaKm: 80 } });
+  assert.deepEqual(overview.prices, { source: 'quote', final: 1500, gross: 2500, net: 1650 });
+  assert.deepEqual(overview.commissions, []);
+  assert.deepEqual(overview.expenses, { accommodation: null, cars: 0, travelCost: 0 });
+  assert.equal(overview.distance, null);
+});
+
+test('con il contratto vale il compenso del contratto, senza ricalcoli né modifiche ai dati', () => {
+  const quote = { total: 2000, prezzoLordo: 3300, scontoPerTe: 2150, formData: { contractData: { compensoTotale: '3400.5' } } };
+  const before = JSON.stringify(quote);
+  assert.deepEqual(getEventPrices(quote), { source: 'contract', contract: 3400.5 });
+  assert.equal(JSON.stringify(quote), before);
+});
+
+test('senza contratto i prezzi sono quelli salvati nel preventivo; un contratto senza compenso non conta', () => {
+  const quote = { total: 2000, prezzoLordo: 3300, scontoPerTe: 2100, formData: { contractData: { compensoTotale: '' } } };
+  assert.deepEqual(getEventPrices(quote), { source: 'quote', final: 2000, gross: 3300, net: 2100 });
+});
+
+test('servizio: momenti più DJ set se previsto; formazione: nomi dei musicisti senza ripetizioni né compensi', () => {
+  const quote = {
+    formData: {
+      costoDj: 200,
+      momenti: [{ titolo: 'Cena', inizio: '20:00', fine: '22:00' }, { titolo: 'Festa' }],
+      formazioneStrumenti: [{ strumento: 'Arpa', musicisti: ['Luca'] }],
+    },
+  };
+  assert.deepEqual(getEventSummary(quote).service, ['Cena (20:00–22:00)', 'Festa', 'DJ set']);
+  assert.deepEqual(getEventSummary(quote).formation, ['Luca']);
+  const lineup = { momenti: {
+    0: [{ nome: 'Anna', strumenti: ['Sax tenore'], compenso: '250' }, { nome: '', strumenti: ['Arpa'], compenso: '' }],
+    1: [{ nome: ' Anna ', strumenti: ['Voce'], compenso: '100' }, { nome: 'Marco', strumenti: ['Tromba'], compenso: '' }],
+  } };
+  const summary = getEventSummary(quote, lineup);
+  assert.deepEqual(summary.formation, ['Anna', 'Marco']);
+  assert.ok(!JSON.stringify(summary).includes('250'));
+  assert.deepEqual(getEventSummary({ formData: { costoDj: 0 } }).service, []);
 });

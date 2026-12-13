@@ -140,9 +140,9 @@ const toHHMM = (min: number) => `${pad(Math.floor(min / 60))}:${pad(min % 60)}`;
 
 // deno-lint-ignore no-explicit-any
 type Json = Record<string, any>;
-type Quote = { id: string; status: string | null; client: string | null; type: string | null; date: string | null; location: string | null; form_data: Json | null; created_at: string | null };
+type Quote = { id: string; status: string | null; client: string | null; type: string | null; date: string | null; location: string | null; form_data: Json | null; created_at: string | null; google_event_id: string | null };
 
-const QUOTE_COLUMNS = 'id, status, client, type, date, location, form_data, created_at';
+const QUOTE_COLUMNS = 'id, status, client, type, date, location, form_data, created_at, google_event_id';
 
 // Stesse regole di getQuoteGroupId / pickGroupRepresentative in App.jsx (gli archiviati non contano)
 const groupIdOf = (q: Quote) => String(q.form_data?._quoteGroupId || q.id);
@@ -255,7 +255,15 @@ async function syncGroup(groupId: string): Promise<string> {
   try {
     list = await loadGroup(groupId);
     const rep = pickRepresentative(list);
-    if (rep?.status === 'Approvato') return 'skipped-confirmed';
+    if (rep?.status === 'Approvato') {
+      // Nessuna operazione su Google: l'evento resta quello creato come opzione.
+      // Le versioni nuove (o il contratto) vengono solo associate a quell'evento.
+      const existingEventId = list.find(q => q.google_event_id)?.google_event_id;
+      if (existingEventId) {
+        await saveSyncState(list.filter(q => q.google_event_id !== existingEventId), { google_event_id: existingEventId });
+      }
+      return 'skipped-confirmed';
+    }
     const event = rep ? buildEvent(rep) : null;
 
     if (!rep || !event) { // niente di attivo, oppure data "Da definire"

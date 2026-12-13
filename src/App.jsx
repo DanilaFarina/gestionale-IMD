@@ -17,9 +17,12 @@ import garamondExtrabold from '@fontsource/eb-garamond/files/eb-garamond-latin-8
 import garamondItalic from '@fontsource/eb-garamond/files/eb-garamond-latin-400-italic.woff';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { getEventOverviewQuote, getGroupLastActivity, getNextQuoteVersion, getQuoteLastActivity, getQuoteGroupId, getQuoteVersion, pickGroupRepresentative, sortEventsByDate } from './quoteVersions';
-import { getEventSummary } from './eventSummary';
+import { getEventOverview, getEventSummary } from './eventSummary';
+import { getEventSections, getMomentLineups, serializeMomentLineups } from './eventLineup';
+import { calculateQuote, roundPrice } from './quoteCalc';
+import { getOrarioComplessivo, hasMomentContent, hasSetupContent } from './quoteProgram';
 import { getContractOptionDefaults } from './contractDefaults';
-import { STRUMENTI, getStrumentiFormazione, flattenFormazione } from './formazione';
+import { MUSICISTI, STRUMENTI, getStrumentiFormazione, flattenFormazione } from './formazione';
 import {
   Plus,
   Edit,
@@ -59,8 +62,6 @@ import {
   ArrowRight
 } from 'lucide-react';
 
-const PRICE_ROUNDING_STEP = 50;
-
 // Font standard (Times-Roman/Helvetica) non rendono correttamente gli accenti: registriamo font Unicode reali
 Font.register({
   family: 'PT Serif',
@@ -95,16 +96,6 @@ Font.register({
 });
 // Disabilita la sillabazione automatica (spezza male le parole accentate)
 Font.registerHyphenationCallback(word => [word]);
-
-function roundPrice(value, step = PRICE_ROUNDING_STEP) {
-  const amount = Number(value) || 0;
-  if (amount === 0) return 0;
-
-  const lower = Math.floor(amount / step) * step;
-  const upper = lower + step;
-
-  return amount - lower < upper - amount ? lower : upper;
-}
 
 // Converte l'SVG del logo in PNG data URL (usato dai PDF)
 const svgToPngDataUrl = (svgUrl) => {
@@ -263,7 +254,7 @@ function SearchableSelect({ value, onChange, options, label, placeholder = 'Sele
   );
 }
 
-function FormationEditor({ gruppi, onChange, showCompensi = false }) {
+function FormationEditor({ gruppi, onChange }) {
   const updateGroup = (index, update) => onChange(current => current.map((item, i) => i === index ? update(item) : item));
 
   return (
@@ -276,18 +267,11 @@ function FormationEditor({ gruppi, onChange, showCompensi = false }) {
           </div>
           {gruppo.musicisti.map((nome, j) => (
             <div key={j} className="flex flex-wrap items-center gap-2">
-              <input type="text" aria-label={`Musicista ${j + 1}, strumento ${i + 1}`} value={nome} onChange={event => {
-                const value = event.target.value;
-                updateGroup(i, item => ({ ...item, musicisti: item.musicisti.map((name, index) => index === j ? value : name) }));
-              }} placeholder="Nome musicista" className="flex-1 min-w-32 px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500" />
-              {showCompensi && <input type="number" min="0" step="0.01" aria-label={`Compenso musicista ${j + 1}, strumento ${i + 1}`} value={gruppo.compensi?.[j] ?? ''} onChange={event => {
-                const value = event.target.value;
-                updateGroup(i, item => ({ ...item, compensi: item.musicisti.map((_, index) => index === j ? value : (item.compensi?.[index] ?? '')) }));
-              }} placeholder="Compenso €" className="w-32 px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500" />}
-              <button type="button" onClick={() => updateGroup(i, item => ({ ...item, musicisti: item.musicisti.filter((_, index) => index !== j), ...(item.compensi ? { compensi: item.compensi.filter((_, index) => index !== j) } : {}) }))} title="Rimuovi musicista" aria-label={`Rimuovi musicista ${j + 1}, strumento ${i + 1}`} className="p-2 text-red-600 hover:bg-red-100 rounded-lg"><XCircle size={18} /></button>
+              <SearchableSelect className="flex-1 min-w-48" label={`Musicista ${j + 1}, strumento ${i + 1}`} placeholder="Seleziona un musicista" value={nome} onChange={value => updateGroup(i, item => ({ ...item, musicisti: item.musicisti.map((name, index) => index === j ? value : name) }))} options={[{ value: '', label: 'Musicista da scegliere' }, ...MUSICISTI.map(value => ({ value, label: value }))]} />
+              <button type="button" onClick={() => updateGroup(i, item => ({ ...item, musicisti: item.musicisti.filter((_, index) => index !== j) }))} title="Rimuovi musicista" aria-label={`Rimuovi musicista ${j + 1}, strumento ${i + 1}`} className="p-2 text-red-600 hover:bg-red-100 rounded-lg"><XCircle size={18} /></button>
             </div>
           ))}
-          <button type="button" onClick={() => updateGroup(i, item => ({ ...item, musicisti: [...item.musicisti, ''], ...(item.compensi ? { compensi: [...item.compensi, ''] } : {}) }))} className="flex items-center gap-1 text-sm font-medium text-blue-700 hover:text-blue-900"><Plus size={16} /> Aggiungi musicista</button>
+          <button type="button" onClick={() => updateGroup(i, item => ({ ...item, musicisti: [...item.musicisti, ''] }))} className="flex items-center gap-1 text-sm font-medium text-blue-700 hover:text-blue-900"><Plus size={16} /> Aggiungi musicista</button>
         </div>
       ))}
       <button type="button" onClick={() => onChange(current => [...current, { strumento: '', musicisti: [] }])} className="flex items-center gap-2 px-3 py-2 bg-white border border-dashed border-slate-400 hover:bg-slate-50 text-slate-700 rounded-lg text-sm font-medium"><Plus size={16} /> Aggiungi strumento</button>
@@ -407,20 +391,22 @@ const eventsPdfStyles = StyleSheet.create({
   row: { flexDirection: 'row', borderBottomWidth: 0.5, borderColor: '#cbd5e1' },
   cell: { padding: 5 },
   headerText: { fontWeight: 'bold', fontSize: 8, textTransform: 'uppercase' },
-  confirmed: { color: '#15803d', fontWeight: 'bold' },
-  pending: { color: '#b45309', fontWeight: 'bold' },
 });
 
 const EVENTS_PDF_COLUMNS = [
   { key: 'date', label: 'Data', width: '10%' },
-  { key: 'client', label: 'Cliente', width: '17%' },
-  { key: 'location', label: 'Luogo', width: '19%' },
-  { key: 'status', label: 'Stato', width: '10%' },
-  { key: 'frontman', label: 'Frontman', width: '14%' },
-  { key: 'formation', label: 'Strumenti e musicisti', width: '30%' },
+  { key: 'location', label: 'Location', width: '20%' },
+  { key: 'type', label: 'Tipo', width: '7%' },
+  { key: 'status', label: 'Stato', width: '11%' },
+  { key: 'service', label: 'Servizio', width: '26%' },
+  { key: 'formation', label: 'Formazione', width: '26%' },
 ];
 
 function EventsSummaryPDF({ rows, generatedOn }) {
+  const cellStyle = column => [eventsPdfStyles.cell, { width: column.width }];
+  const lines = items => items.length ? items.map((line, i) => <Text key={i}>{line}</Text>) : <Text>Da definire</Text>;
+  const [dateColumn, locationColumn, typeColumn, statusColumn, serviceColumn, formationColumn] = EVENTS_PDF_COLUMNS;
+
   return (
     <Document title="Riepilogo eventi">
       <Page size="A4" orientation="landscape" style={eventsPdfStyles.page}>
@@ -428,19 +414,17 @@ function EventsSummaryPDF({ rows, generatedOn }) {
         <Text style={eventsPdfStyles.subtitle}>Generato il {generatedOn}</Text>
         <View style={eventsPdfStyles.headerRow} fixed>
           {EVENTS_PDF_COLUMNS.map(column => (
-            <View key={column.key} style={[eventsPdfStyles.cell, { width: column.width }]}><Text style={eventsPdfStyles.headerText}>{column.label}</Text></View>
+            <View key={column.key} style={cellStyle(column)}><Text style={eventsPdfStyles.headerText}>{column.label}</Text></View>
           ))}
         </View>
         {rows.map((row, index) => (
           <View key={index} style={eventsPdfStyles.row} wrap={false}>
-            <View style={[eventsPdfStyles.cell, { width: EVENTS_PDF_COLUMNS[0].width }]}><Text>{row.date}</Text></View>
-            <View style={[eventsPdfStyles.cell, { width: EVENTS_PDF_COLUMNS[1].width }]}><Text style={{ fontWeight: 'bold' }}>{row.client}</Text></View>
-            <View style={[eventsPdfStyles.cell, { width: EVENTS_PDF_COLUMNS[2].width }]}><Text>{row.location}</Text></View>
-            <View style={[eventsPdfStyles.cell, { width: EVENTS_PDF_COLUMNS[3].width }]}><Text style={row.confirmed ? eventsPdfStyles.confirmed : eventsPdfStyles.pending}>{row.confirmed ? 'Confermato' : 'In attesa'}</Text></View>
-            <View style={[eventsPdfStyles.cell, { width: EVENTS_PDF_COLUMNS[4].width }]}><Text>{row.frontman}</Text></View>
-            <View style={[eventsPdfStyles.cell, { width: EVENTS_PDF_COLUMNS[5].width }]}>
-              {row.formation.length ? row.formation.map((line, i) => <Text key={i}>{line}</Text>) : <Text>Formazione da definire</Text>}
-            </View>
+            <View style={cellStyle(dateColumn)}><Text style={{ fontWeight: 'bold' }}>{row.date}</Text></View>
+            <View style={cellStyle(locationColumn)}><Text>{row.location}</Text></View>
+            <View style={cellStyle(typeColumn)}><Text>{row.type}</Text></View>
+            <View style={cellStyle(statusColumn)}><Text style={{ fontWeight: 'bold', color: row.confirmed ? '#15803d' : '#b45309' }}>{row.confirmed ? 'Confermato' : 'Opzionale'}</Text></View>
+            <View style={cellStyle(serviceColumn)}>{lines(row.service)}</View>
+            <View style={cellStyle(formationColumn)}>{lines(row.formation)}</View>
           </View>
         ))}
       </Page>
@@ -490,13 +474,14 @@ function EventManagement({ quotes, lineups, onBack, onOpenEvent }) {
                 <th className="px-5 py-3">Luogo</th>
                 <th className="px-5 py-3">Stato</th>
                 <th className="px-5 py-3">Frontman</th>
-                <th className="px-5 py-3">Strumenti e musicisti</th>
+                <th className="px-5 py-3">Tipo</th>
+                <th className="px-5 py-3">Momenti</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {events.map(({ groupId }, index) => {
                 const open = () => onOpenEvent(groupId);
-                const { date, client, location, confirmed, frontman, formation } = summaries[index];
+                const { date, client, location, confirmed, frontman, type, moments } = summaries[index];
                 return (
                   <tr key={groupId} tabIndex={0} onClick={open} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); open(); } }} className="align-top cursor-pointer hover:bg-blue-50/60 focus-visible:outline-2 focus-visible:outline-blue-600">
                     <td className="px-5 py-4 whitespace-nowrap font-medium text-slate-900">{date}</td>
@@ -509,8 +494,9 @@ function EventManagement({ quotes, lineups, onBack, onOpenEvent }) {
                       </span>
                     </td>
                     <td className="px-5 py-4 text-slate-700">{frontman}</td>
+                    <td className="px-5 py-4 whitespace-nowrap font-medium text-slate-700">{type}</td>
                     <td className="px-5 py-4 text-slate-700">
-                      {formation.length ? <ul className="space-y-1">{formation.map((line, i) => <li key={i}>{line}</li>)}</ul> : <span className="text-slate-500">Formazione da definire</span>}
+                      {moments.length ? <ul className="space-y-1">{moments.map((line, i) => <li key={i}>{line}</li>)}</ul> : <span className="text-slate-500">Da definire</span>}
                     </td>
                   </tr>
                 );
@@ -525,22 +511,102 @@ function EventManagement({ quotes, lineups, onBack, onOpenEvent }) {
   );
 }
 
-// Formazione e compensi dell'evento: si salvano a parte (event_lineups), mai nel preventivo
+const formatPrice = value => `€ ${Number(value || 0).toLocaleString('it-IT')}`;
+
+function SummaryItem({ icon: Icon, label, children }) {
+  return (
+    <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+      <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500"><Icon size={14} aria-hidden="true" /> {label}</p>
+      <div className="mt-1 space-y-0.5 text-sm text-slate-800">{children}</div>
+    </div>
+  );
+}
+
+function EventOverview({ overview }) {
+  const { prices, commissions, times, expenses, distance } = overview;
+  const { accommodation, cars, travelCost } = expenses;
+  return (
+    <section aria-label="Riepilogo evento" className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+      <h2 className="font-semibold text-slate-800">Riepilogo</h2>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <SummaryItem icon={Wallet} label="Prezzo">
+          {prices.source === 'contract' ? (
+            <p>Compenso da contratto: <span className="font-bold">{formatPrice(prices.contract)}</span></p>
+          ) : (
+            <>
+              <p>Prezzo finale cliente: <span className="font-bold">{formatPrice(prices.final)}</span></p>
+              <p>Prezzo lordo: <span className="font-bold">{formatPrice(prices.gross)}</span></p>
+              <p>Sconto per te: <span className="font-bold">{formatPrice(prices.net)}</span></p>
+            </>
+          )}
+        </SummaryItem>
+        <SummaryItem icon={Wallet} label="Commissioni">
+          {commissions.length
+            ? commissions.map(({ label, percent, amount }) => <p key={label}>{label}: {percent}% ({formatEuro(amount)})</p>)
+            : <p className="text-slate-500">Nessuna commissione</p>}
+        </SummaryItem>
+        <SummaryItem icon={Clock} label="Orari">
+          <p>Evento: {times.event || 'Da definire'}</p>
+          {times.setup && <p>Montaggio e soundcheck: {times.setup}</p>}
+        </SummaryItem>
+        <SummaryItem icon={Car} label="Spese">
+          <p>Pernottamento: {accommodation ? `${accommodation.nights} ${accommodation.nights === 1 ? 'notte' : 'notti'} × ${accommodation.people} musicisti (${formatEuro(accommodation.total)})` : 'No'}</p>
+          <p>Auto: {cars || 'Nessuna'}{cars ? ` (trasferta ${formatEuro(travelCost)})` : ''}</p>
+        </SummaryItem>
+        <SummaryItem icon={MapPin} label="Distanza">
+          <p>{distance ? `${distance.km} km${distance.roundTrip ? ` (${distance.km * 2} km andata e ritorno)` : ' (solo andata)'}` : 'Non prevista'}</p>
+        </SummaryItem>
+      </div>
+    </section>
+  );
+}
+
+// Musicisti di un momento: ogni musicista può avere più strumenti e ogni strumento più musicisti
+function MomentLineupEditor({ rows, onChange }) {
+  const updateRow = (index, update) => onChange(current => current.map((item, i) => i === index ? update(item) : item));
+
+  return (
+    <div className="space-y-3">
+      {rows.map((row, i) => (
+        <div key={i} className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <SearchableSelect className="flex-1 min-w-48" label={`Musicista ${i + 1}`} placeholder="Seleziona un musicista" value={row.nome} onChange={value => updateRow(i, item => ({ ...item, nome: value }))} options={[{ value: '', label: 'Musicista da scegliere' }, ...MUSICISTI.map(value => ({ value, label: value }))]} />
+            <input type="number" min="0" step="0.01" aria-label={`Compenso musicista ${i + 1}`} value={row.compenso ?? ''} onChange={event => { const value = event.target.value; updateRow(i, item => ({ ...item, compenso: value })); }} placeholder="Compenso €" className="w-32 px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500" />
+            <button type="button" onClick={() => onChange(current => current.filter((_, index) => index !== i))} title="Rimuovi musicista" aria-label={`Rimuovi musicista ${i + 1}`} className="p-2 text-red-600 hover:bg-red-100 rounded-lg"><XCircle size={18} /></button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {row.strumenti.map(strumento => (
+              <span key={strumento} className="inline-flex items-center gap-1 rounded-full bg-blue-100 pl-3 pr-1 py-1 text-sm font-medium text-blue-800">
+                {strumento}
+                <button type="button" onClick={() => updateRow(i, item => ({ ...item, strumenti: item.strumenti.filter(name => name !== strumento) }))} title="Rimuovi strumento" aria-label={`Rimuovi ${strumento} da musicista ${i + 1}`} className="rounded-full p-0.5 hover:bg-blue-200"><XCircle size={14} /></button>
+              </span>
+            ))}
+            <SearchableSelect className="w-56" label={`Aggiungi strumento a musicista ${i + 1}`} placeholder="+ Aggiungi strumento" value="" onChange={value => updateRow(i, item => item.strumenti.includes(value) ? item : { ...item, strumenti: [...item.strumenti, value] })} options={STRUMENTI.filter(value => !row.strumenti.includes(value)).map(value => ({ value, label: value }))} />
+          </div>
+        </div>
+      ))}
+      <button type="button" onClick={() => onChange(current => [...current, { nome: '', strumenti: [], compenso: '' }])} className="flex items-center gap-2 px-3 py-2 bg-white border border-dashed border-slate-400 hover:bg-slate-50 text-slate-700 rounded-lg text-sm font-medium"><Plus size={16} /> Aggiungi musicista</button>
+    </div>
+  );
+}
+
+// Formazione e compensi dell'evento, per momento: si salvano a parte (event_lineups), mai nel preventivo
 function EventDetail({ quote, lineup, onBack, onSave }) {
-  const fromQuote = () => getStrumentiFormazione(quote.formData || {});
-  const [gruppi, setGruppi] = useState(() => lineup || fromQuote());
-  const [savedGruppi, setSavedGruppi] = useState(() => JSON.stringify(lineup || fromQuote()));
+  const sections = getEventSections(quote);
+  const overview = getEventOverview(quote);
+  const [byMoment, setByMoment] = useState(() => getMomentLineups(quote, lineup, sections));
+  const [savedByMoment, setSavedByMoment] = useState(() => JSON.stringify(getMomentLineups(quote, lineup, sections)));
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const dirty = JSON.stringify(gruppi) !== savedGruppi;
+  const dirty = JSON.stringify(byMoment) !== savedByMoment;
   const contract = quote.formData?.contractData || {};
 
   const goBack = () => {
     if (!dirty || window.confirm('Ci sono modifiche non salvate. Vuoi uscire senza salvarle?')) onBack();
   };
   const reloadFromQuote = () => {
-    if (window.confirm('Sostituire musicisti e compensi con la formazione del preventivo? Le modifiche diventano definitive solo quando salvi.')) {
-      setGruppi(fromQuote());
+    if (window.confirm('Sostituire musicisti e compensi di tutti i momenti con la formazione del preventivo? Le modifiche diventano definitive solo quando salvi.')) {
+      setByMoment(getMomentLineups(quote, undefined, sections));
       setSaved(false);
     }
   };
@@ -548,8 +614,8 @@ function EventDetail({ quote, lineup, onBack, onSave }) {
     event.preventDefault();
     setSaving(true);
     try {
-      await onSave(gruppi);
-      setSavedGruppi(JSON.stringify(gruppi));
+      await onSave(serializeMomentLineups(byMoment));
+      setSavedByMoment(JSON.stringify(byMoment));
       setSaved(true);
     } catch (error) {
       console.error('Errore salvataggio formazione evento:', error);
@@ -567,18 +633,31 @@ function EventDetail({ quote, lineup, onBack, onSave }) {
           <p className="text-sm text-slate-500">{contract.nomeLocation || quote.formData?.nomeLocation || quote.location || 'Location da definire'}</p>
         </div>
       </div>
-      <form onSubmit={save} className="max-w-3xl bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
-        <div>
-          <h2 className="font-semibold text-slate-800">Musicisti e compensi</h2>
-          <p className="text-sm text-slate-500 mt-1">{lineup ? 'Formazione salvata nel gestionale eventi.' : 'Precompilata dal preventivo.'} Le modifiche restano qui: preventivo e contratto non cambiano.</p>
-        </div>
-        <FormationEditor gruppi={gruppi} showCompensi onChange={update => { setGruppi(update); setSaved(false); }} />
-        <div className="flex flex-wrap items-center gap-3">
-          <button type="submit" disabled={saving} className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg font-medium disabled:opacity-70"><Save size={18} />{saving ? 'Salvataggio...' : 'Salva musicisti e compensi'}</button>
-          <button type="button" onClick={reloadFromQuote} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-medium">Ricarica dal preventivo</button>
-        </div>
-        {saved && !dirty && <p role="status" className="text-sm text-emerald-700">Modifiche salvate.</p>}
-      </form>
+      <div className="max-w-4xl space-y-6">
+        <EventOverview overview={overview} />
+        <form onSubmit={save} className="space-y-4">
+          <div>
+            <h2 className="font-semibold text-slate-800">Musicisti e compensi per momento</h2>
+            <p className="text-sm text-slate-500 mt-1">{lineup ? 'Formazione salvata nel gestionale eventi.' : 'Precompilata dal preventivo.'} Le modifiche restano qui: preventivo e contratto non cambiano.</p>
+          </div>
+          {sections.map(({ index, titolo, inizio, fine }) => (
+            <section key={index} aria-labelledby={`momento-${index}`} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+              <header className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-200 bg-slate-50 px-5 py-3">
+                <h3 id={`momento-${index}`} className="font-semibold text-slate-900">{titolo}</h3>
+                {(inizio || fine) && <span className="flex items-center gap-1 text-sm text-slate-600"><Clock size={14} aria-hidden="true" /> {[inizio, fine].filter(Boolean).join(' – ')}</span>}
+              </header>
+              <div className="p-5">
+                <MomentLineupEditor rows={byMoment[index]} onChange={update => { setByMoment(current => ({ ...current, [index]: update(current[index]) })); setSaved(false); }} />
+              </div>
+            </section>
+          ))}
+          <div className="flex flex-wrap items-center gap-3">
+            <button type="submit" disabled={saving} className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg font-medium disabled:opacity-70"><Save size={18} />{saving ? 'Salvataggio...' : 'Salva musicisti e compensi'}</button>
+            <button type="button" onClick={reloadFromQuote} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-medium">Ricarica dal preventivo</button>
+          </div>
+          {saved && !dirty && <p role="status" className="text-sm text-emerald-700">Modifiche salvate.</p>}
+        </form>
+      </div>
     </div>
   );
 }
@@ -1051,13 +1130,6 @@ const formatItalianAddress = (s) => {
   return compact || s?.display_name || '';
 };
 
-// Orario complessivo evento: inizio del primo momento – fine dell'ultimo
-const getOrarioComplessivo = (momenti = []) => {
-  const inizio = momenti.find(m => m?.inizio)?.inizio || '';
-  const fine = [...momenti].reverse().find(m => m?.fine)?.fine || '';
-  return [inizio, fine].filter(Boolean).join(' – ');
-};
-
 // Converte un orario testuale (17:00 / 17.00 / 17) in minuti dalla mezzanotte
 const parseTimeToMinutes = (str) => {
   if (!str) return null;
@@ -1099,8 +1171,6 @@ const stripUrls = (text = '') => String(text)
   .replace(/\n{3,}/g, '\n\n')
   .trim();
 
-const hasMomentContent = (m) => Boolean(m?.titolo || m?.inizio || m?.fine || m?.descrizione || m?.numPause || m?.minutiPausa);
-
 // Testo delle pause di un momento (numero e/o durata, entrambi facoltativi)
 const formatPause = (m, english = false) => {
   const numero = String(m?.numPause ?? '').trim();
@@ -1116,9 +1186,6 @@ const formatPause = (m, english = false) => {
 
 // Montaggio e soundcheck: primo punto del programma, separato dai momenti musicali
 const DEFAULT_MONTAGGIO = { attivo: false, titolo: 'Montaggio e soundcheck', descrizione: '', inizio: '', fine: '' };
-
-// Facoltativo: incluso solo se spuntato (dati precedenti senza spunta restano attivi se compilati)
-const hasSetupContent = (m) => Boolean(m?.attivo ?? (m?.inizio || m?.fine || m?.descrizione));
 
 const getSetupTitle = (m, english = false) => {
   const titolo = String(m?.titolo || '').trim();
@@ -1403,90 +1470,7 @@ function QuoteForm({ onCancel, onSave, onAutosave, initialData, isTemplate = fal
   };
 
   // Calcoli in tempo reale (Il "Riepilogo Interno" / Excel)
-  const calc = useMemo(() => {
-    const n = v => Number(v) || 0;
-    const costiMusicisti = n(formData.numMusicisti) * n(formData.cachetMusicista);
-    const costoCerimonia = n(formData.costoCerimonia);
-    const costoExtra = n(formData.costoExtra);
-    const costiImpianti = n(formData.numImpianti) * n(formData.costoImpianto);
-    const costoDj = n(formData.costoDj);
-    const costoBraniRichiesta = formData.usaBraniRichiesta ? n(formData.costoBraniRichiesta) : 0;
-    const costiCoordinator = formData.usaCoordinator ? n(formData.costoCoordinator) : 0;
-
-    // Trasferta
-    const distanzaEffettiva = formData.andataRitorno ? n(formData.distanzaKm) * 2 : n(formData.distanzaKm);
-    const litriNecessari = n(formData.consumoMedio) > 0 ? distanzaEffettiva / n(formData.consumoMedio) : 0;
-    const costoCarburante = formData.usaTrasferta
-      ? Math.round(litriNecessari * n(formData.prezzoBenzina) * n(formData.numMacchine))
-      : 0;
-
-    // Pedaggio autostradale (~0.08 €/km media autostrade italiane)
-    const pedaggioStimato = formData.usaTrasferta && formData.inclPedaggio
-      ? (formData.pedaggioAutoCalc
-          ? Math.round(distanzaEffettiva * 0.08 * n(formData.numMacchine))
-          : n(formData.pedaggioManuale))
-      : 0;
-
-    const costoTrasferta = formData.usaTrasferta ? costoCarburante + pedaggioStimato : 0;
-
-    // Pernottamento
-    const costoPernottamento = formData.usaPernottamento
-      ? n(formData.numNotti) * n(formData.prezzoPerNotte) * n(formData.numMusicisti)
-      : 0;
-
-    // Prezzo servizi (base)
-    const totaleCostiBase = costiMusicisti + costoCerimonia + costoExtra + costiImpianti + costoDj + costoBraniRichiesta + costiCoordinator;
-
-    // 1. Maggiorazione agenzia come divisore sui servizi
-    const prezzoServiziMaggiorato = formData.usaMaggAgenzia
-      ? totaleCostiBase / (1 - n(formData.percMaggAgenzia) / 100)
-      : totaleCostiBase;
-    const maggiorazioneAgenziaVal = prezzoServiziMaggiorato - totaleCostiBase;
-
-    // 2. Prezzo finale = servizi maggiorati + trasferta, FTM prima poi WP
-    let prezzoFinaleRaw = prezzoServiziMaggiorato + costoTrasferta + costoPernottamento;
-    const preCommFTM = prezzoFinaleRaw;
-    if (formData.usaCommFTM) prezzoFinaleRaw = prezzoFinaleRaw / (1 - n(formData.percCommFTM) / 100);
-    const commissioneFTMVal = prezzoFinaleRaw - preCommFTM;
-    const preCommWP = prezzoFinaleRaw;
-    if (formData.usaCommWP) prezzoFinaleRaw = prezzoFinaleRaw / (1 - n(formData.percCommWP) / 100);
-    const commissioneWPVal = prezzoFinaleRaw - preCommWP;
-
-    // 3. Tutti i prezzi finali vengono approssimati al multiplo di 50 piu vicino.
-    const prezzoFinale = roundPrice(prezzoFinaleRaw);
-    const prezzoLordo = roundPrice(prezzoFinale / 0.6);
-    const scontoPerTe = roundPrice(prezzoLordo * n(formData.sconto));
-    const margineAgenzia = prezzoFinale
-      - totaleCostiBase
-      - costoTrasferta
-      - costoPernottamento
-      - commissioneFTMVal
-      - commissioneWPVal;
-
-    return {
-      costiMusicisti,
-      costoCerimonia,
-      costoExtra,
-      costiImpianti,
-      costoDj,
-      costoBraniRichiesta,
-      costiCoordinator,
-      distanzaEffettiva,
-      litriNecessari,
-      costoCarburante,
-      pedaggioStimato,
-      costoTrasferta,
-      costoPernottamento,
-      totaleCostiBase,
-      maggiorazioneAgenziaVal,
-      commissioneWPVal,
-      commissioneFTMVal,
-      prezzoFinale,
-      prezzoLordo,
-      scontoPerTe,
-      margineAgenzia
-    };
-  }, [formData]);
+  const calc = useMemo(() => calculateQuote(formData), [formData]);
 
   const buildQuote = () => {
     // L'id viene generato una sola volta e riusato (anche dall'autosalvataggio)

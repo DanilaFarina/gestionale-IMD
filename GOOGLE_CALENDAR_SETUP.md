@@ -3,7 +3,7 @@
 An event is created automatically in the Google Calendar of **italianmusicdesigner@gmail.com** only while a quote is pending and has an event date:
 
 - **Pending** quote ("In attesa"): the title starts with **`Opz.`**, meaning the date is on hold. Example: `Opz. IMD MAT Rossi`.
-- **Approved** quote ("Approvato"): no calendar event is created, updated, or deleted. If an `Opz.` event already exists, it is left unchanged.
+- **Approved** quote ("Approvato"): no calendar event is created, updated, or deleted. If an `Opz.` event already exists, it is left unchanged, and newer versions/contracts of the same event are linked to it (same `google_event_id`).
 - All versions archived or deleted: the event is removed.
 
 There is **one event per event**: all versions of the same quote (same `_quoteGroupId`) share a single calendar event. The event reflects pending quotes; confirming a quote does not create or alter a calendar event.

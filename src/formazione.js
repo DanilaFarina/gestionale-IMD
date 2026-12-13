@@ -7,6 +7,14 @@ export const STRUMENTI = [
   'Cantante lirica donna',
 ];
 
+export const MUSICISTI = [
+  'Giovanni Gargini', 'Matteo Spolveri', 'Mario Evangelista', 'Federico Calabretta',
+  'Bernardo Sacconi', 'Charles Ferris', 'Glauco Benedetti', 'Moraldo Marcheschi',
+  'Alessandra Cecala', 'Manrico Seghi', 'Lorenzo Ugolini', 'Pierre Do Sameiro',
+  'Vittorio Fioramonti', 'Margherita Giorgi', 'Emiliano Tozzi', 'Jacopo Rugiadi',
+  'Gabriele Stoppa', 'Alessio Bianchi', 'Giulia Galliani',
+];
+
 export function getStrumentiFormazione(formData) {
   if (Array.isArray(formData.formazioneStrumenti)) return formData.formazioneStrumenti;
 
