@@ -48,7 +48,7 @@ function getProgram(quote, lineup) {
       musicians: groupByMusician(lineups[index]),
     }))
     .filter(({ musicians }) => hasMoments || musicians.length);
-  if (Number(fd.costoDj) > 0) program.push({ title: 'DJ set', musicians: [] });
+  if (Number(fd.costoDj) > 0) program.push({ title: fd.djConFiato ? 'DJ set con fiato' : 'DJ set', musicians: [] });
   return program;
 }
 

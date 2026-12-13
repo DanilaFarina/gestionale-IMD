@@ -1549,6 +1549,7 @@ function QuoteForm({ onCancel, onSave, onAutosave, initialData, isTemplate = fal
     numImpianti: 1,
     costoImpianto: 50,
     costoDj: 0,
+    djConFiato: false,
     usaBraniRichiesta: false,
     costoBraniRichiesta: 50,
     usaCoordinator: true,
@@ -1965,6 +1966,7 @@ function QuoteForm({ onCancel, onSave, onAutosave, initialData, isTemplate = fal
     addLine('Costo Extra', euro(formData.costoExtra));
     addLine('Numero Impianti Audio', formData.numImpianti);
     addLine('Costo DJ', euro(formData.costoDj));
+    addLine('DJ con fiato', formData.djConFiato ? 'SI' : 'NO');
     addLine('Brani su Richiesta', formData.usaBraniRichiesta ? `SI (${euro(formData.costoBraniRichiesta)})` : 'NO');
     addLine('Event Coordinator', formData.usaCoordinator ? `SI (${euro(formData.costoCoordinator)})` : 'NO');
 
@@ -2296,6 +2298,10 @@ function QuoteForm({ onCancel, onSave, onAutosave, initialData, isTemplate = fal
                         <input type="number" name="costoDj" min="0" value={formData.costoDj} onChange={handleChange} className="w-full pl-8 pr-3 py-2 border border-slate-300 rounded-lg focus:ring-blue-500 focus:border-blue-500" />
                       </div>
                       <p className="text-xs text-slate-500 mt-1">Lascia 0 se non previsto</p>
+                      <label className="flex items-center gap-2 cursor-pointer mt-2">
+                        <input type="checkbox" name="djConFiato" checked={Boolean(formData.djConFiato)} onChange={handleChange} className="w-4 h-4 text-blue-600 rounded border-gray-300 focus:ring-blue-500" />
+                        <span className="text-sm font-medium text-slate-700">DJ con fiato</span>
+                      </label>
                     </div>
                   </div>
 
@@ -2953,7 +2959,7 @@ function QuotePDF({ quote, prezzoLordo, scontoperTe, logoPng, acconto, fd }) {
   if (Number(fd.distanzaKm) > 0) inclusi.push(`Spese di trasferta`);
   if (fd.usaPernottamento) inclusi.push(`Pernottamento (${fd.numNotti} nott${Number(fd.numNotti) > 1 ? 'i' : 'e'} \u00d7 ${fd.numMusicisti} musicisti)`);
   if (Number(fd.numImpianti) > 0) inclusi.push(`Impianto/i audio professionale/i`);
-  if (Number(fd.costoDj) > 0) inclusi.push('DJ Set');
+  if (Number(fd.costoDj) > 0) inclusi.push(fd.djConFiato ? 'DJ Set con fiato' : 'DJ Set');
   if (fd.usaBraniRichiesta) inclusi.push('Arrangiamento e studio di brani su richiesta');
   const ivaLabel = fd.mostraIva ? ' + IVA 22%' : '';
   const esclusioni = [
@@ -3431,7 +3437,7 @@ function QuotePDF_EN({ quote, prezzoLordo, scontoperTe, logoPng, acconto, fd }) 
   if (Number(fd.distanzaKm) > 0) inclusi.push(`Travel expenses`);
   if (fd.usaPernottamento) inclusi.push(`Accommodation (${fd.numNotti} night${Number(fd.numNotti) > 1 ? 's' : ''} × ${fd.numMusicisti} musicians)`);
   if (Number(fd.numImpianti) > 0) inclusi.push(`Professional audio equipment`);
-  if (Number(fd.costoDj) > 0) inclusi.push('DJ Set');
+  if (Number(fd.costoDj) > 0) inclusi.push(fd.djConFiato ? 'DJ Set with wind instrument' : 'DJ Set');
   if (fd.usaBraniRichiesta) inclusi.push('Arrangement and rehearsal of requested songs');
 
   const esclusioni = [
