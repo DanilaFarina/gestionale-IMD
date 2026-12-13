@@ -17,8 +17,9 @@ import garamondExtrabold from '@fontsource/eb-garamond/files/eb-garamond-latin-8
 import garamondItalic from '@fontsource/eb-garamond/files/eb-garamond-latin-400-italic.woff';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { getEventDate, getEventOverviewQuote, getGroupLastActivity, getNextQuoteVersion, getQuoteLastActivity, getQuoteGroupId, getQuoteVersion, pickGroupRepresentative } from './quoteVersions';
-import { getEventOverview, getEventSummary, getFtmEventPrices, getFtmEventQuote, getFtmEventSummary, getFtmGroupId } from './eventSummary';
-import { getEventSections, getMomentLineups, serializeMomentLineups } from './eventLineup';
+import { getEventDeposit, getEventOverview, getEventPrices, getEventSummary, getFtmEventPrices, getFtmEventQuote, getFtmEventSummary, getFtmGroupId } from './eventSummary';
+import { buildPayoutSummary } from './eventPayouts';
+import { FEE_ROLES, getEventPeople, getEventSections, getExtraFees, getMomentLineups, getPersonFees, getRoleFees, getSavedFees, getTravelRefund, getUnassignedRoleFees, renameFees, serializeMomentLineups } from './eventLineup';
 import { calculateQuote, roundPrice } from './quoteCalc';
 import { getOrarioComplessivo, hasMomentContent, hasSetupContent } from './quoteProgram';
 import { getContractOptionDefaults } from './contractDefaults';
@@ -60,7 +61,8 @@ import {
   ChevronRight,
   Home,
   ArrowRight,
-  RefreshCw
+  RefreshCw,
+  Copy
 } from 'lucide-react';
 
 // Font standard (Times-Roman/Helvetica) non rendono correttamente gli accenti: registriamo font Unicode reali
@@ -648,22 +650,28 @@ function FtmEventOverview({ event }) {
 }
 
 function EventOverview({ overview }) {
-  const { prices, commissions, times, expenses, distance } = overview;
+  const { prices, deposit, breakdown, commissions, times, expenses, distance } = overview;
   const { accommodation, cars, travelCost } = expenses;
   return (
     <section aria-label="Riepilogo evento" className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
       <h2 className="font-semibold text-slate-800">Riepilogo</h2>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <SummaryItem icon={Wallet} label="Prezzo">
-          {prices.source === 'contract' ? (
-            <p>Compenso da contratto: <span className="font-bold">{formatPrice(prices.contract)}</span></p>
-          ) : (
-            <>
-              <p>Prezzo finale cliente: <span className="font-bold">{formatPrice(prices.final)}</span></p>
-              <p>Prezzo lordo: <span className="font-bold">{formatPrice(prices.gross)}</span></p>
-              <p>Sconto per te: <span className="font-bold">{formatPrice(prices.net)}</span></p>
-            </>
-          )}
+          <p>Prezzo finale cliente: <span className="font-bold">{formatPrice(prices.final)}</span></p>
+          <p>Prezzo lordo: <span className="font-bold">{formatPrice(prices.gross)}</span></p>
+          <p>Sconto per te: <span className="font-bold">{formatPrice(prices.net)}</span></p>
+          {prices.contract !== null && <p>Compenso da contratto: <span className="font-bold">{formatPrice(prices.contract)}</span></p>}
+        </SummaryItem>
+        <SummaryItem icon={Wallet} label="Acconto">
+          {deposit
+            ? <p><span className="font-bold">{formatPrice(deposit.amount)}</span> — {deposit.paid ? <span className="font-semibold text-emerald-700">già pagato</span> : <span className="text-amber-700">non ancora pagato</span>}</p>
+            : <p className="text-slate-500">Nessun acconto previsto</p>}
+        </SummaryItem>
+        <SummaryItem icon={Wallet} label="Costi del preventivo">
+          {[...breakdown.services, ...(breakdown.services.length ? [{ label: 'Totale servizi', amount: breakdown.servicesTotal, bold: true }] : []), ...breakdown.expenses].map(({ label, amount, bold }) => (
+            <p key={label} className={`flex justify-between gap-3 ${bold ? 'font-semibold' : ''}`}><span>{label}</span><span>{formatEuro(amount)}</span></p>
+          ))}
+          {!breakdown.services.length && !breakdown.expenses.length && <p className="text-slate-500">Nessun costo nel preventivo</p>}
         </SummaryItem>
         <SummaryItem icon={Wallet} label="Commissioni">
           {commissions.length
@@ -696,7 +704,6 @@ function MomentLineupEditor({ rows, onChange }) {
         <div key={i} className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
           <div className="flex flex-wrap items-center gap-2">
             <SearchableSelect className="flex-1 min-w-48" allowCustom label={`Musicista ${i + 1}`} placeholder="Seleziona un musicista" value={row.nome} onChange={value => updateRow(i, item => ({ ...item, nome: value }))} options={[{ value: '', label: 'Musicista da scegliere' }, ...MUSICISTI.map(value => ({ value, label: value }))]} />
-            <input type="number" min="0" step="0.01" aria-label={`Compenso musicista ${i + 1}`} value={row.compenso ?? ''} onChange={event => { const value = event.target.value; updateRow(i, item => ({ ...item, compenso: value })); }} placeholder="Compenso €" className="w-32 px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500" />
             <button type="button" onClick={() => onChange(current => current.filter((_, index) => index !== i))} title="Rimuovi musicista" aria-label={`Rimuovi musicista ${i + 1}`} className="p-2 text-red-600 hover:bg-red-100 rounded-lg"><XCircle size={18} /></button>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -707,7 +714,7 @@ function MomentLineupEditor({ rows, onChange }) {
               </span>
             ))}
             <SearchableSelect className="w-56" allowCustom label={`Aggiungi strumento a musicista ${i + 1}`} placeholder="+ Aggiungi strumento" value="" onChange={value => updateRow(i, item => item.strumenti.includes(value) ? item : { ...item, strumenti: [...item.strumenti, value] })} options={STRUMENTI.filter(value => !row.strumenti.includes(value)).map(value => ({ value, label: value }))} />
-            {[['eventCoordinator', 'Event coordinator'], ['service', 'Service']].map(([field, text]) => (
+            {FEE_ROLES.filter(([field]) => field !== 'dj').map(([field, text]) => (
               <label key={field} className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-700">
                 <input type="checkbox" checked={Boolean(row[field])} onChange={event => { const checked = event.target.checked; updateRow(i, item => ({ ...item, [field]: checked })); }} aria-label={`${text} (musicista ${i + 1})`} className="w-4 h-4 text-blue-600 rounded border-gray-300 focus:ring-blue-500" />
                 {text}
@@ -716,7 +723,7 @@ function MomentLineupEditor({ rows, onChange }) {
           </div>
         </div>
       ))}
-      <button type="button" onClick={() => onChange(current => [...current, { nome: '', strumenti: [], compenso: '' }])} className="flex items-center gap-2 px-3 py-2 bg-white border border-dashed border-slate-400 hover:bg-slate-50 text-slate-700 rounded-lg text-sm font-medium"><Plus size={16} /> Aggiungi musicista</button>
+      <button type="button" onClick={() => onChange(current => [...current, { nome: '', strumenti: [] }])} className="flex items-center gap-2 px-3 py-2 bg-white border border-dashed border-slate-400 hover:bg-slate-50 text-slate-700 rounded-lg text-sm font-medium"><Plus size={16} /> Aggiungi musicista</button>
     </div>
   );
 }
@@ -731,7 +738,13 @@ function EventDetail({ quote, ftmEvent, lineup, onBack, onSave }) {
   const [ftmMoments, setFtmMoments] = useState(() => (quote.formData?.momenti || []).map(({ titolo = '', inizio = '', fine = '' }) => ({ titolo, inizio, fine })));
   const sections = ftmEvent ? getFtmSections(ftmMoments) : getEventSections(quote);
   const [byMoment, setByMoment] = useState(() => getMomentLineups(quote, lineup, ftmEvent ? getFtmSections(ftmMoments) : getEventSections(quote)));
-  const currentState = JSON.stringify({ byMoment, moments: ftmEvent ? ftmMoments : null });
+  const [compensi, setCompensi] = useState(() => getSavedFees(quote, lineup));
+  const [extraFees, setExtraFees] = useState(() => getExtraFees(quote, lineup));
+  const { people, unnamed } = getEventPeople(byMoment);
+  const unassignedFees = getUnassignedRoleFees(byMoment, getRoleFees(quote.formData));
+  const [payoutText, setPayoutText] = useState(null);
+  const [payoutCopied, setPayoutCopied] = useState(false);
+  const currentState = JSON.stringify({ byMoment, compensi, extraFees, moments: ftmEvent ? ftmMoments : null });
   const [savedState, setSavedState] = useState(currentState);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -740,12 +753,41 @@ function EventDetail({ quote, ftmEvent, lineup, onBack, onSave }) {
   const dirty = currentState !== savedState;
   const contract = quote.formData?.contractData || {};
 
+  // Riepilogo di quanto dare a ciascuno, dallo stato corrente della scheda (anche non ancora salvato)
+  const showPayouts = () => {
+    const prices = ftmEvent ? null : getEventPrices(quote);
+    setPayoutText(buildPayoutSummary({
+      date: ftmEvent ? ftmEvent.enquiry_date : getEventDate(quote),
+      location: ftmEvent ? ftmEvent.enquiry_location : getEventSummary(quote).location,
+      type: ftmEvent ? '' : quote.type,
+      people: people.map(person => {
+        const refund = getTravelRefund(person, compensi, quote.formData);
+        return { name: person.name, fees: getPersonFees(person, compensi, quote.formData), travel: refund.active ? Number(refund.amount) || 0 : 0 };
+      }),
+      extraFees,
+      total: prices ? (prices.contract ?? prices.gross) : null,
+      deposit: ftmEvent ? null : getEventDeposit(quote),
+    }));
+    setPayoutCopied(false);
+  };
+  const copyPayouts = async () => {
+    try {
+      await navigator.clipboard.writeText(payoutText);
+      setPayoutCopied(true);
+    } catch (error) {
+      console.error('Errore copia riepilogo compensi:', error);
+      window.alert('Non è stato possibile copiare il riepilogo: selezionalo e copialo a mano.');
+    }
+  };
+
   const goBack = async () => {
     if (!dirty || await persist() || window.confirm('Non è stato possibile salvare le ultime modifiche. Vuoi uscire senza salvarle?')) onBack();
   };
   const reloadFromQuote = () => {
     if (window.confirm('Sostituire musicisti e compensi di tutti i momenti con la formazione del preventivo? Il salvataggio è automatico.')) {
       setByMoment(getMomentLineups(quote, undefined, sections));
+      setCompensi({});
+      setExtraFees(getExtraFees(quote));
       setSaved(false);
     }
   };
@@ -776,7 +818,7 @@ function EventDetail({ quote, ftmEvent, lineup, onBack, onSave }) {
   const persist = async () => {
     setSaving(true);
     try {
-      await onSave(serializeMomentLineups(byMoment, ftmEvent ? ftmMoments : undefined));
+      await onSave(serializeMomentLineups(byMoment, { momentiEvento: ftmEvent ? ftmMoments : undefined, compensi, altriCompensi: extraFees }));
       setSavedState(currentState);
       setSaveError(null);
       setSaved(true);
@@ -816,8 +858,8 @@ function EventDetail({ quote, ftmEvent, lineup, onBack, onSave }) {
         {ftmEvent ? <FtmEventOverview event={ftmEvent} /> : <EventOverview overview={getEventOverview(quote)} />}
         <form onSubmit={save} className="space-y-4">
           <div>
-            <h2 className="font-semibold text-slate-800">{ftmEvent ? 'Momenti, musicisti e compensi' : 'Musicisti e compensi per momento'}</h2>
-            <p className="text-sm text-slate-500 mt-1">{lineup ? 'Formazione salvata nel gestionale eventi.' : ftmEvent ? 'Nessun momento né musicista inserito: aggiungili qui sotto.' : 'Precompilata dal preventivo.'} {ftmEvent ? 'Le modifiche restano nel gestionale: non vengono inviate a Fix The Music.' : 'Le modifiche restano qui: preventivo e contratto non cambiano.'}</p>
+            <h2 className="font-semibold text-slate-800">{ftmEvent ? 'Momenti e musicisti' : 'Musicisti per momento'}</h2>
+            <p className="text-sm text-slate-500 mt-1">{lineup ? 'Formazione salvata nel gestionale eventi.' : ftmEvent ? 'Nessun momento né musicista inserito: aggiungili qui sotto.' : 'Musicisti precompilati dal preventivo.'} {ftmEvent ? 'Le modifiche restano nel gestionale: non vengono inviate a Fix The Music.' : 'Le modifiche restano qui: preventivo e contratto non cambiano.'}</p>
           </div>
           {sections.map(({ index, titolo, inizio, fine }) => (
             <section key={index} aria-labelledby={`momento-${index}`} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
@@ -842,15 +884,82 @@ function EventDetail({ quote, ftmEvent, lineup, onBack, onSave }) {
                     {sections.filter(other => other.index !== index && (byMoment[other.index] || []).length).map(other => <option key={other.index} value={other.index}>{other.titolo}</option>)}
                   </select>
                 )}
-                <MomentLineupEditor rows={byMoment[index] || []} onChange={update => { setByMoment(current => ({ ...current, [index]: update(current[index] || []) })); setSaved(false); }} />
+                <MomentLineupEditor rows={byMoment[index] || []} onChange={update => { const next = { ...byMoment, [index]: update(byMoment[index] || []) }; setByMoment(next); setCompensi(current => renameFees(current, byMoment, next)); setSaved(false); }} />
               </div>
             </section>
           ))}
           {ftmEvent && <button type="button" onClick={addFtmMoment} className="flex items-center gap-2 px-3 py-2 bg-white border border-dashed border-slate-400 hover:bg-slate-50 text-slate-700 rounded-lg text-sm font-medium"><Plus size={16} /> Aggiungi momento</button>}
+          <section aria-labelledby="compensi" className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+            <header className="border-b border-slate-200 bg-slate-50 px-5 py-3">
+              <h3 id="compensi" className="font-semibold text-slate-900">Compensi</h3>
+              <p className="text-sm text-slate-500 mt-0.5">Tutte le persone coinvolte, a prescindere dal momento. Cachet e compensi di ruolo (DJ, event coordinator, service, extra) sono separati e precompilati dal preventivo; per ogni persona puoi anche indicare se deve riprendere spese di trasferta.</p>
+            </header>
+            <div className="p-5 space-y-3">
+              {people.map(person => {
+                const personFees = getPersonFees(person, compensi, quote.formData);
+                const travel = getTravelRefund(person, compensi, quote.formData);
+                const setFee = (field, value) => { setCompensi(current => ({ ...current, [person.name]: { ...current[person.name], [field]: value } })); setSaved(false); };
+                const setTravelRefund = active => {
+                  setCompensi(current => {
+                    const { trasferta, ...rest } = current[person.name] || {};
+                    void trasferta;
+                    return { ...current, [person.name]: { ...rest, rimborsoTrasferta: active } };
+                  });
+                  setSaved(false);
+                };
+                return (
+                  <div key={person.name} className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
+                    <p className="font-medium text-slate-900">{person.name}{person.instruments.length > 0 && <span className="ml-2 text-sm font-normal text-slate-500">{person.instruments.join(', ')}</span>}</p>
+                    <div className="flex flex-wrap items-center gap-3">
+                      {[['cachet', 'Cachet'], ...FEE_ROLES.filter(([role]) => person[role])].map(([field, label]) => (
+                        <label key={field} className="inline-flex items-center gap-1.5 text-sm text-slate-700">
+                          {label}
+                          <input type="number" min="0" step="0.01" aria-label={`${label} di ${person.name}`} value={personFees[field]} onChange={event => setFee(field, event.target.value)} placeholder="€" className="w-28 px-3 py-2 border border-slate-300 rounded-lg bg-white text-sm focus:ring-blue-500 focus:border-blue-500" />
+                        </label>
+                      ))}
+                      <label className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-700">
+                        <input type="checkbox" checked={travel.active} onChange={event => setTravelRefund(event.target.checked)} aria-label={`Rimborso spese trasferta (${person.name})`} className="w-4 h-4 text-blue-600 rounded border-gray-300 focus:ring-blue-500" />
+                        Rimborso spese trasferta
+                      </label>
+                      {travel.active && (
+                        <label className="inline-flex items-center gap-1.5 text-sm text-slate-700">
+                          Trasferta
+                          <input type="number" min="0" step="0.01" aria-label={`Rimborso trasferta di ${person.name}`} value={travel.amount} onChange={event => setFee('trasferta', event.target.value)} placeholder="€" className="w-28 px-3 py-2 border border-slate-300 rounded-lg bg-white text-sm focus:ring-blue-500 focus:border-blue-500" />
+                        </label>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+              {!people.length && <p className="text-sm text-slate-500">Nessun musicista con un nome: inseriscili nei momenti qui sopra.</p>}
+              {unnamed > 0 && <p className="text-sm text-amber-700">{unnamed === 1 ? 'Un musicista è ancora da definire e non compare qui' : `${unnamed} musicisti sono ancora da definire e non compaiono qui`}: scegli il nome nel momento per assegnargli il compenso.</p>}
+              <h4 id="altri-compensi" className="pt-2 text-sm font-semibold text-slate-800">Altri compensi dell'evento</h4>
+            {extraFees.map((fee, i) => (
+              <div key={i} className="flex flex-wrap items-center gap-2">
+                <input type="text" aria-label={`Voce compenso ${i + 1}`} value={fee.voce} onChange={event => { const value = event.target.value; setExtraFees(current => current.map((item, j) => j === i ? { ...item, voce: value } : item)); setSaved(false); }} placeholder="Voce" className="flex-1 min-w-40 px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500" />
+                <input type="number" min="0" step="0.01" aria-label={`Importo compenso ${i + 1}`} value={fee.compenso} onChange={event => { const value = event.target.value; setExtraFees(current => current.map((item, j) => j === i ? { ...item, compenso: value } : item)); setSaved(false); }} placeholder="Compenso €" className="w-32 px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500" />
+                <button type="button" onClick={() => { setExtraFees(current => current.filter((_, j) => j !== i)); setSaved(false); }} title="Rimuovi compenso" aria-label={`Rimuovi compenso ${i + 1}`} className="p-2 text-red-600 hover:bg-red-100 rounded-lg"><XCircle size={18} /></button>
+              </div>
+            ))}
+            <button type="button" onClick={() => { setExtraFees(current => [...current, { voce: '', compenso: '' }]); setSaved(false); }} className="flex items-center gap-2 px-3 py-2 bg-white border border-dashed border-slate-400 hover:bg-slate-50 text-slate-700 rounded-lg text-sm font-medium"><Plus size={16} /> Aggiungi compenso</button>
+            {unassignedFees.length > 0 && <p className="text-sm text-amber-700">Nel preventivo ma non assegnati a nessun musicista: {unassignedFees.map(({ label, amount }) => `${label} ${formatEuro(amount)}`).join(', ')}. Spunta il ruolo su un musicista per aggiungere il compenso.</p>}
+            </div>
+          </section>
           <div className="flex flex-wrap items-center gap-3">
             <button type="submit" disabled={saving} className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg font-medium disabled:opacity-70"><Save size={18} />{saving ? 'Salvataggio...' : 'Salva ora'}</button>
+            <button type="button" onClick={showPayouts} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-medium">Riepilogo compensi</button>
             {!ftmEvent && <button type="button" onClick={reloadFromQuote} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-medium">Ricarica dal preventivo</button>}
           </div>
+          {payoutText !== null && (
+            <section aria-label="Riepilogo compensi" className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-3">
+              <pre className="whitespace-pre-wrap font-sans text-sm text-slate-800">{payoutText}</pre>
+              <div className="flex flex-wrap items-center gap-3">
+                <button type="button" onClick={copyPayouts} className="flex items-center gap-2 px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-sm font-medium"><Copy size={16} /> Copia</button>
+                <button type="button" onClick={() => setPayoutText(null)} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-medium">Chiudi</button>
+                {payoutCopied && <span role="status" className="text-sm text-emerald-700">Copiato.</span>}
+              </div>
+            </section>
+          )}
           <p role="status" className={`text-sm ${saveError ? 'text-red-700' : 'text-emerald-700'}`}>
             {saveError ? `Salvataggio non riuscito: ${saveError}` : saving ? 'Salvataggio in corso...' : dirty ? 'Modifiche non ancora salvate: salvataggio automatico tra un istante.' : saved ? 'Modifiche salvate.' : ''}
           </p>

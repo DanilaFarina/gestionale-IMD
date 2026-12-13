@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { getEventOverview, getEventPrices, getEventSummary, getFtmEventPrices, getFtmEventSummary, getFtmGroupId } from './eventSummary.js';
+import { getEventDeposit, getEventOverview, getEventPrices, getEventSummary, getFtmEventPrices, getFtmEventSummary, getFtmGroupId } from './eventSummary.js';
 
 test('il riepilogo evento non espone i compensi dei musicisti', () => {
   const summary = getEventSummary({
@@ -65,7 +65,10 @@ test('il riepilogo della scheda evento raccoglie prezzo, commissioni, orari, spe
       numMacchine: 2,
     },
   });
-  assert.deepEqual(overview.prices, { source: 'quote', final: 2000, gross: 3300, net: 2150 });
+  assert.deepEqual(overview.prices, { final: 2000, gross: 3300, net: 2150, contract: null });
+  assert.deepEqual(overview.breakdown.services, [{ label: 'Cachet musicisti (4)', amount: 1200 }]);
+  assert.equal(overview.breakdown.servicesTotal, 1200);
+  assert.deepEqual(overview.breakdown.expenses.map(({ label }) => label), ['Pernottamento']);
   assert.deepEqual(overview.commissions.map(({ label, percent }) => [label, percent]), [['Wedding planner', 10]]);
   assert.ok(overview.commissions[0].amount > 0);
   assert.deepEqual(overview.times, { setup: '18:00–19:30', event: '20:00 – 01:00' });
@@ -76,22 +79,24 @@ test('il riepilogo della scheda evento raccoglie prezzo, commissioni, orari, spe
 
 test('senza trasferta, pernottamento e commissioni il riepilogo non riporta spese né distanza', () => {
   const overview = getEventOverview({ total: 1500, formData: { usaTrasferta: false, distanzaKm: 80 } });
-  assert.deepEqual(overview.prices, { source: 'quote', final: 1500, gross: 2500, net: 1650 });
+  assert.deepEqual(overview.prices, { final: 1500, gross: 2500, net: 1650, contract: null });
   assert.deepEqual(overview.commissions, []);
   assert.deepEqual(overview.expenses, { accommodation: null, cars: 0, travelCost: 0 });
   assert.equal(overview.distance, null);
 });
 
-test('con il contratto vale il compenso del contratto, senza ricalcoli né modifiche ai dati', () => {
-  const quote = { total: 2000, prezzoLordo: 3300, scontoPerTe: 2150, formData: { contractData: { compensoTotale: '3400.5' } } };
+test('se approvato, oltre ai prezzi del preventivo c\'è il compenso del contratto, senza ricalcoli né modifiche ai dati', () => {
+  const quote = { status: 'Approvato', total: 2000, prezzoLordo: 3300, scontoPerTe: 2150, formData: { contractData: { compensoTotale: '3400.5' } } };
   const before = JSON.stringify(quote);
-  assert.deepEqual(getEventPrices(quote), { source: 'contract', contract: 3400.5 });
+  assert.deepEqual(getEventPrices(quote), { final: 2000, gross: 3300, net: 2150, contract: 3400.5 });
   assert.equal(JSON.stringify(quote), before);
 });
 
-test('senza contratto i prezzi sono quelli salvati nel preventivo; un contratto senza compenso non conta', () => {
+test('il contratto non conta se senza compenso o se il preventivo non è approvato', () => {
   const quote = { total: 2000, prezzoLordo: 3300, scontoPerTe: 2100, formData: { contractData: { compensoTotale: '' } } };
-  assert.deepEqual(getEventPrices(quote), { source: 'quote', final: 2000, gross: 3300, net: 2100 });
+  assert.deepEqual(getEventPrices(quote), { final: 2000, gross: 3300, net: 2100, contract: null });
+  assert.equal(getEventPrices({ ...quote, status: 'Approvato' }).contract, null);
+  assert.equal(getEventPrices({ ...quote, formData: { contractData: { compensoTotale: '900' } } }).contract, null);
 });
 
 test('programma: per ogni momento i musicisti con ruoli e strumenti (event coordinator e service compresi), più DJ set se previsto, senza compensi', () => {
@@ -154,4 +159,12 @@ test('i prezzi FixTheMusic vengono dalla fattura, null senza fattura', () => {
     currency: 'EUR', total: 1500, bandFee: 1300, bookingFee: 200, bandNetFee: null, bandPaid: null,
     deposit: 300, depositPercentage: 20, remainderMethod: 'Contanti', status: 'Pagata', dueDate: '2027-05-01',
   });
+});
+
+test('acconto: importo del contratto (o del preventivo) e se è stato pagato; nessun acconto se zero', () => {
+  assert.deepEqual(getEventDeposit({ formData: { acconto: 500 } }), { amount: 500, paid: false });
+  assert.deepEqual(getEventDeposit({ formData: { acconto: 500, contractData: { importoAcconto: '800' }, balanceTracking: { depositPaid: true } } }), { amount: 800, paid: true });
+  assert.deepEqual(getEventDeposit({ formData: { acconto: 500, contractData: { importoAcconto: '' } } }), { amount: 500, paid: false });
+  assert.equal(getEventDeposit({ formData: { acconto: 500, contractData: { importoAcconto: 0 } } }), null);
+  assert.equal(getEventDeposit({ formData: {} }), null);
 });

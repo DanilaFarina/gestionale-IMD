@@ -71,19 +71,48 @@ export function getEventSummary(quote, lineup) {
 }
 
 // Prezzi come li mostrano contratto e preventivo, letti dai dati salvati (nessun ricalcolo):
-// con un contratto vale il suo compenso, altrimenti i tre prezzi del preventivo
+// i tre prezzi del preventivo, più il compenso del contratto se l'evento è approvato
 export function getEventPrices(quote) {
   const fd = quote.formData || {};
   const compenso = fd.contractData?.compensoTotale;
-  if (compenso !== undefined && compenso !== null && compenso !== '') {
-    return { source: 'contract', contract: Number(compenso) };
-  }
+  const hasContract = quote.status === 'Approvato' && compenso !== undefined && compenso !== null && compenso !== '';
   const gross = roundPrice(quote.prezzoLordo ?? (quote.total / 0.6));
   return {
-    source: 'quote',
     final: Number(quote.total) || 0,
     gross,
     net: roundPrice(quote.scontoPerTe ?? (gross * Number(fd.sconto || 0.65))),
+    contract: hasContract ? Number(compenso) : null,
+  };
+}
+
+// Acconto previsto (quello del contratto se c'è, altrimenti del preventivo) e se è già stato pagato (spunta del Gestionale saldi); null se non c'è acconto
+export function getEventDeposit(quote) {
+  const fd = quote.formData || {};
+  const contractAmount = fd.contractData?.importoAcconto;
+  const amount = Number(contractAmount !== undefined && contractAmount !== null && contractAmount !== '' ? contractAmount : fd.acconto) || 0;
+  return amount > 0 ? { amount, paid: Boolean(fd.balanceTracking?.depositPaid) } : null;
+}
+
+// Voci di costo del preventivo, come nel "Riepilogo Interno": servizi, trasferta e pernottamento
+function getCostBreakdown(fd, calc) {
+  const n = value => Number(value) || 0;
+  const items = entries => entries.filter(([, amount]) => amount > 0).map(([label, amount]) => ({ label, amount }));
+  return {
+    services: items([
+      [`Cachet musicisti (${n(fd.numMusicisti)})`, calc.costiMusicisti],
+      ['Cerimonia', calc.costoCerimonia],
+      ['Extra', calc.costoExtra],
+      [`Impianti audio (${n(fd.numImpianti)})`, calc.costiImpianti],
+      ['DJ', calc.costoDj],
+      ['Brani su richiesta', calc.costoBraniRichiesta],
+      ['Event coordinator', calc.costiCoordinator],
+    ]),
+    servicesTotal: calc.totaleCostiBase,
+    expenses: items([
+      ['Carburante', calc.costoCarburante],
+      ['Pedaggio', calc.pedaggioStimato],
+      ['Pernottamento', calc.costoPernottamento],
+    ]),
   };
 }
 
@@ -102,6 +131,8 @@ export function getEventOverview(quote) {
 
   return {
     prices: getEventPrices(quote),
+    deposit: getEventDeposit(quote),
+    breakdown: getCostBreakdown(fd, calc),
     commissions,
     times: {
       setup,
