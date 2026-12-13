@@ -711,6 +711,12 @@ function MomentLineupEditor({ rows, onChange }) {
               </span>
             ))}
             <SearchableSelect className="w-56" allowCustom label={`Aggiungi strumento a musicista ${i + 1}`} placeholder="+ Aggiungi strumento" value="" onChange={value => updateRow(i, item => item.strumenti.includes(value) ? item : { ...item, strumenti: [...item.strumenti, value] })} options={STRUMENTI.filter(value => !row.strumenti.includes(value)).map(value => ({ value, label: value }))} />
+            {[['eventCoordinator', 'Event coordinator'], ['service', 'Service']].map(([field, text]) => (
+              <label key={field} className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-700">
+                <input type="checkbox" checked={Boolean(row[field])} onChange={event => { const checked = event.target.checked; updateRow(i, item => ({ ...item, [field]: checked })); }} aria-label={`${text} (musicista ${i + 1})`} className="w-4 h-4 text-blue-600 rounded border-gray-300 focus:ring-blue-500" />
+                {text}
+              </label>
+            ))}
           </div>
         </div>
       ))}

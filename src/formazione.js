@@ -4,7 +4,7 @@ export const STRUMENTI = [
   'Pianoforte', 'Organo Hammond', 'Banjo', 'Chitarra elettrica', 'Chitarra acustica',
   'Contrabbasso', 'Basso elettrico', 'Batteria', 'Percussioni', 'Washboard',
   'Violino', 'Viola', 'Violoncello', 'Arpa', 'Cantante lirica uomo',
-  'Cantante lirica donna',
+  'Cantante lirica donna', 'DJ',
 ];
 
 export const MUSICISTI = [
