@@ -17,7 +17,7 @@ import garamondExtrabold from '@fontsource/eb-garamond/files/eb-garamond-latin-8
 import garamondItalic from '@fontsource/eb-garamond/files/eb-garamond-latin-400-italic.woff';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { getEventDate, getEventOverviewQuote, getGroupLastActivity, getNextQuoteVersion, getQuoteLastActivity, getQuoteGroupId, getQuoteVersion, pickGroupRepresentative } from './quoteVersions';
-import { getEventOverview, getEventSummary, getFtmEventPrices, getFtmEventQuote, getFtmGroupId } from './eventSummary';
+import { getEventOverview, getEventSummary, getFtmEventPrices, getFtmEventQuote, getFtmEventSummary, getFtmGroupId } from './eventSummary';
 import { getEventSections, getMomentLineups, serializeMomentLineups } from './eventLineup';
 import { calculateQuote, roundPrice } from './quoteCalc';
 import { getOrarioComplessivo, hasMomentContent, hasSetupContent } from './quoteProgram';
@@ -395,6 +395,9 @@ const eventsPdfStyles = StyleSheet.create({
   headerRow: { flexDirection: 'row', backgroundColor: '#e2e8f0', borderBottomWidth: 1, borderColor: '#94a3b8' },
   row: { flexDirection: 'row', borderBottomWidth: 0.5, borderColor: '#cbd5e1' },
   cell: { padding: 5 },
+  moment: { marginBottom: 4 },
+  instrument: { marginTop: 1 },
+  musician: { marginLeft: 8 },
   headerText: { fontWeight: 'bold', fontSize: 8, textTransform: 'uppercase' },
 });
 
@@ -403,14 +406,24 @@ const EVENTS_PDF_COLUMNS = [
   { key: 'location', label: 'Location', width: '20%' },
   { key: 'type', label: 'Tipo', width: '7%' },
   { key: 'status', label: 'Stato', width: '11%' },
-  { key: 'service', label: 'Servizio', width: '26%' },
-  { key: 'formation', label: 'Formazione', width: '26%' },
+  { key: 'program', label: 'Servizio e formazione', width: '52%' },
 ];
 
 function EventsSummaryPDF({ rows, generatedOn }) {
   const cellStyle = column => [eventsPdfStyles.cell, { width: column.width }];
-  const lines = items => items.length ? items.map((line, i) => <Text key={i}>{line}</Text>) : <Text>Da definire</Text>;
-  const [dateColumn, locationColumn, typeColumn, statusColumn, serviceColumn, formationColumn] = EVENTS_PDF_COLUMNS;
+  const [dateColumn, locationColumn, typeColumn, statusColumn, programColumn] = EVENTS_PDF_COLUMNS;
+  // Per ogni momento gli strumenti, e sotto ciascuno i musicisti che lo suonano
+  const program = items => items.length ? items.map(({ title, instruments }, i) => (
+    <View key={i} style={eventsPdfStyles.moment}>
+      {title && <Text style={{ fontWeight: 'bold' }}>{title}</Text>}
+      {instruments.map(({ name, musicians }) => (
+        <View key={name} style={eventsPdfStyles.instrument}>
+          <Text>{name}</Text>
+          {musicians.length ? musicians.map(musician => <Text key={musician} style={eventsPdfStyles.musician}>{musician}</Text>) : <Text style={[eventsPdfStyles.musician, { color: '#64748b' }]}>Da definire</Text>}
+        </View>
+      ))}
+    </View>
+  )) : <Text>Da definire</Text>;
 
   return (
     <Document title="Riepilogo eventi">
@@ -428,8 +441,7 @@ function EventsSummaryPDF({ rows, generatedOn }) {
             <View style={cellStyle(locationColumn)}><Text>{row.location}</Text></View>
             <View style={cellStyle(typeColumn)}><Text>{row.type}</Text></View>
             <View style={cellStyle(statusColumn)}><Text style={{ fontWeight: 'bold', color: row.confirmed ? '#15803d' : '#b45309' }}>{row.confirmed ? 'Confermato' : 'Opzionale'}</Text></View>
-            <View style={cellStyle(serviceColumn)}>{lines(row.service)}</View>
-            <View style={cellStyle(formationColumn)}>{lines(row.formation)}</View>
+            <View style={cellStyle(programColumn)}>{program(row.program)}</View>
           </View>
         ))}
       </Page>
@@ -445,20 +457,11 @@ const formatIsoDate = value => {
   return year && month && day ? `${day}/${month}/${year}` : 'Da definire';
 };
 
-// Evento prenotato su FixTheMusic (tabella ftm_events): sempre confermato, senza frontman; si apre come gli altri per aggiungere i musicisti
-const getFtmEventRow = event => ({
-  key: getFtmGroupId(event),
-  groupId: getFtmGroupId(event),
-  isoDate: event.enquiry_date || '',
-  date: formatIsoDate(event.enquiry_date),
-  client: event.enquiry_client_name || 'Cliente da definire',
-  location: event.enquiry_location || 'Da definire',
-  confirmed: true,
-  frontman: '—',
-  type: '—',
-  moments: event.enquiry_from && event.enquiry_to ? [`${event.enquiry_from.slice(0, 5)}–${event.enquiry_to.slice(0, 5)}`] : [],
-  isFtm: true,
-});
+// Evento prenotato su FixTheMusic (tabella ftm_events): riga e riepilogo PDF come per gli altri eventi
+const getFtmEventRow = (event, lineup) => {
+  const summary = getFtmEventSummary(event, lineup);
+  return { ...summary, key: getFtmGroupId(event), groupId: getFtmGroupId(event), summary, isoDate: event.enquiry_date || '', isFtm: true };
+};
 
 function FilterSelect({ label, value, onChange, options }) {
   return (
@@ -484,13 +487,12 @@ function EventManagement({ quotes, lineups, ftmEvents, onRefreshFtmEvents, onBac
         const summary = getEventSummary(quote, lineups[groupId]);
         return { ...summary, key: groupId, groupId, summary, isoDate: getEventDate(quote) || '', isFtm: Boolean(quote.formData?.usaCommFTM) };
       }),
-    ...ftmEvents.map(getFtmEventRow),
+    ...ftmEvents.map(event => getFtmEventRow(event, lineups[getFtmGroupId(event)])),
   ].sort((a, b) => (a.isoDate || '9999').localeCompare(b.isoDate || '9999'));
   const visibleRows = rows.filter(row =>
     (confirmedFilter === 'all' || row.confirmed === (confirmedFilter === 'confirmed'))
     && (sourceFilter === 'all' || row.isFtm === (sourceFilter === 'ftm')));
   const [pdfGenerating, setPdfGenerating] = useState(false);
-  // Il riepilogo PDF usa servizio e formazione, che gli eventi FixTheMusic non hanno
   const pdfRows = visibleRows.filter(row => row.summary).map(row => row.summary);
 
   const refreshFtmEvents = async () => {
@@ -726,38 +728,87 @@ function MomentLineupEditor({ rows, onChange }) {
 }
 
 // Formazione e compensi dell'evento, per momento: si salvano a parte (event_lineups), mai nel preventivo
+// Eventi Fix The Music: i momenti non esistono, si scrivono a mano; senza momenti resta la sezione unica "Evento"
+const getFtmSections = moments => moments.length
+  ? moments.map((momento, index) => ({ index, titolo: momento.titolo || `Momento ${index + 1}`, inizio: momento.inizio || '', fine: momento.fine || '' }))
+  : [{ index: 0, titolo: 'Evento', inizio: '', fine: '' }];
+
 function EventDetail({ quote, ftmEvent, lineup, onBack, onSave }) {
-  const sections = getEventSections(quote);
-  const [byMoment, setByMoment] = useState(() => getMomentLineups(quote, lineup, sections));
-  const [savedByMoment, setSavedByMoment] = useState(() => JSON.stringify(getMomentLineups(quote, lineup, sections)));
+  const [ftmMoments, setFtmMoments] = useState(() => (quote.formData?.momenti || []).map(({ titolo = '', inizio = '', fine = '' }) => ({ titolo, inizio, fine })));
+  const sections = ftmEvent ? getFtmSections(ftmMoments) : getEventSections(quote);
+  const [byMoment, setByMoment] = useState(() => getMomentLineups(quote, lineup, ftmEvent ? getFtmSections(ftmMoments) : getEventSections(quote)));
+  const currentState = JSON.stringify({ byMoment, moments: ftmEvent ? ftmMoments : null });
+  const [savedState, setSavedState] = useState(currentState);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
-  const dirty = JSON.stringify(byMoment) !== savedByMoment;
+  const [saveError, setSaveError] = useState(null);
+  const [failedState, setFailedState] = useState(null);
+  const dirty = currentState !== savedState;
   const contract = quote.formData?.contractData || {};
 
-  const goBack = () => {
-    if (!dirty || window.confirm('Ci sono modifiche non salvate. Vuoi uscire senza salvarle?')) onBack();
+  const goBack = async () => {
+    if (!dirty || await persist() || window.confirm('Non è stato possibile salvare le ultime modifiche. Vuoi uscire senza salvarle?')) onBack();
   };
   const reloadFromQuote = () => {
-    if (window.confirm('Sostituire musicisti e compensi di tutti i momenti con la formazione del preventivo? Le modifiche diventano definitive solo quando salvi.')) {
+    if (window.confirm('Sostituire musicisti e compensi di tutti i momenti con la formazione del preventivo? Il salvataggio è automatico.')) {
       setByMoment(getMomentLineups(quote, undefined, sections));
       setSaved(false);
     }
   };
-  const save = async event => {
-    event.preventDefault();
+  const updateFtmMoment = (index, field, value) => {
+    setFtmMoments(current => current.map((momento, i) => i === index ? { ...momento, [field]: value } : momento));
+    setSaved(false);
+  };
+  const addFtmMoment = () => {
+    setFtmMoments(current => [...current, { titolo: `Momento ${current.length + 1}`, inizio: '', fine: '' }]);
+    setSaved(false);
+  };
+  // I musicisti degli altri momenti restano al loro posto: gli indici successivi scalano di uno
+  const removeFtmMoment = index => {
+    if ((byMoment[index] || []).length && !window.confirm('Rimuovere il momento con i suoi musicisti e compensi?')) return;
+    setFtmMoments(current => current.filter((_, i) => i !== index));
+    setByMoment(current => Object.fromEntries(Object.entries(current)
+      .filter(([key]) => Number(key) !== index)
+      .map(([key, rows]) => [Number(key) > index ? Number(key) - 1 : Number(key), rows])));
+    setSaved(false);
+  };
+  // Copia musicisti, strumenti e compensi da un altro momento; se il momento ha già dei musicisti li sostituisce
+  const copyMoment = (targetIndex, sourceIndex) => {
+    if ((byMoment[targetIndex] || []).length && !window.confirm('Sostituire i musicisti di questo momento con quelli copiati?')) return;
+    setByMoment(current => ({ ...current, [targetIndex]: JSON.parse(JSON.stringify(current[sourceIndex] || [])) }));
+    setSaved(false);
+  };
+  // Salva lo stato corrente; ritorna true se riuscito
+  const persist = async () => {
     setSaving(true);
     try {
-      await onSave(serializeMomentLineups(byMoment));
-      setSavedByMoment(JSON.stringify(byMoment));
+      await onSave(serializeMomentLineups(byMoment, ftmEvent ? ftmMoments : undefined));
+      setSavedState(currentState);
+      setSaveError(null);
       setSaved(true);
+      return true;
     } catch (error) {
       console.error('Errore salvataggio formazione evento:', error);
-      alert(`Errore nel salvataggio: ${error.message}`);
+      setFailedState(currentState);
+      setSaveError(error.message);
+      return false;
     } finally {
       setSaving(false);
     }
   };
+  const persistRef = useRef(persist);
+  useEffect(() => { persistRef.current = persist; });
+  const save = event => {
+    event.preventDefault();
+    return persist();
+  };
+
+  // Salvataggio automatico poco dopo l'ultima modifica; se fallisce non riprova finché non cambia qualcosa
+  useEffect(() => {
+    if (!dirty || saving || currentState === failedState) return undefined;
+    const timer = setTimeout(() => { void persistRef.current(); }, 1200);
+    return () => clearTimeout(timer);
+  }, [dirty, saving, currentState, failedState]);
   return (
     <div className="space-y-6 animate-in fade-in duration-300">
       <div className="flex items-center gap-4">
@@ -771,25 +822,44 @@ function EventDetail({ quote, ftmEvent, lineup, onBack, onSave }) {
         {ftmEvent ? <FtmEventOverview event={ftmEvent} /> : <EventOverview overview={getEventOverview(quote)} />}
         <form onSubmit={save} className="space-y-4">
           <div>
-            <h2 className="font-semibold text-slate-800">Musicisti e compensi per momento</h2>
-            <p className="text-sm text-slate-500 mt-1">{lineup ? 'Formazione salvata nel gestionale eventi.' : ftmEvent ? 'Nessun musicista inserito.' : 'Precompilata dal preventivo.'} {ftmEvent ? 'Le modifiche restano nel gestionale: non vengono inviate a Fix The Music.' : 'Le modifiche restano qui: preventivo e contratto non cambiano.'}</p>
+            <h2 className="font-semibold text-slate-800">{ftmEvent ? 'Momenti, musicisti e compensi' : 'Musicisti e compensi per momento'}</h2>
+            <p className="text-sm text-slate-500 mt-1">{lineup ? 'Formazione salvata nel gestionale eventi.' : ftmEvent ? 'Nessun momento né musicista inserito: aggiungili qui sotto.' : 'Precompilata dal preventivo.'} {ftmEvent ? 'Le modifiche restano nel gestionale: non vengono inviate a Fix The Music.' : 'Le modifiche restano qui: preventivo e contratto non cambiano.'}</p>
           </div>
           {sections.map(({ index, titolo, inizio, fine }) => (
             <section key={index} aria-labelledby={`momento-${index}`} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-              <header className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-200 bg-slate-50 px-5 py-3">
-                <h3 id={`momento-${index}`} className="font-semibold text-slate-900">{titolo}</h3>
-                {(inizio || fine) && <span className="flex items-center gap-1 text-sm text-slate-600"><Clock size={14} aria-hidden="true" /> {[inizio, fine].filter(Boolean).join(' – ')}</span>}
-              </header>
-              <div className="p-5">
-                <MomentLineupEditor rows={byMoment[index]} onChange={update => { setByMoment(current => ({ ...current, [index]: update(current[index]) })); setSaved(false); }} />
+              {ftmEvent && ftmMoments.length ? (
+                <header className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-5 py-3">
+                  <input type="text" id={`momento-${index}`} aria-label={`Titolo momento ${index + 1}`} value={ftmMoments[index].titolo} onChange={event => updateFtmMoment(index, 'titolo', event.target.value)} placeholder={`Momento ${index + 1}`} className="flex-1 min-w-40 px-3 py-2 border border-slate-300 rounded-lg bg-white text-sm font-semibold focus:ring-blue-500 focus:border-blue-500" />
+                  <input type="time" aria-label={`Inizio momento ${index + 1}`} value={ftmMoments[index].inizio} onChange={event => updateFtmMoment(index, 'inizio', event.target.value)} className="px-3 py-2 border border-slate-300 rounded-lg bg-white text-sm focus:ring-blue-500 focus:border-blue-500" />
+                  <span aria-hidden="true">–</span>
+                  <input type="time" aria-label={`Fine momento ${index + 1}`} value={ftmMoments[index].fine} onChange={event => updateFtmMoment(index, 'fine', event.target.value)} className="px-3 py-2 border border-slate-300 rounded-lg bg-white text-sm focus:ring-blue-500 focus:border-blue-500" />
+                  <button type="button" onClick={() => removeFtmMoment(index)} title="Rimuovi momento" aria-label={`Rimuovi momento ${index + 1}`} className="p-2 text-red-600 hover:bg-red-100 rounded-lg"><XCircle size={18} /></button>
+                </header>
+              ) : (
+                <header className="flex flex-wrap items-baseline justify-between gap-2 border-b border-slate-200 bg-slate-50 px-5 py-3">
+                  <h3 id={`momento-${index}`} className="font-semibold text-slate-900">{titolo}</h3>
+                  {(inizio || fine) && <span className="flex items-center gap-1 text-sm text-slate-600"><Clock size={14} aria-hidden="true" /> {[inizio, fine].filter(Boolean).join(' – ')}</span>}
+                </header>
+              )}
+              <div className="p-5 space-y-3">
+                {sections.some(other => other.index !== index && (byMoment[other.index] || []).length) && (
+                  <select value="" aria-label={`Copia musicisti nel momento ${index + 1}`} onChange={event => copyMoment(index, Number(event.target.value))} className="px-3 py-2 border border-slate-300 rounded-lg bg-white text-sm text-slate-700 focus:ring-blue-500 focus:border-blue-500">
+                    <option value="" disabled>Copia tutti i musicisti da un altro momento…</option>
+                    {sections.filter(other => other.index !== index && (byMoment[other.index] || []).length).map(other => <option key={other.index} value={other.index}>{other.titolo}</option>)}
+                  </select>
+                )}
+                <MomentLineupEditor rows={byMoment[index] || []} onChange={update => { setByMoment(current => ({ ...current, [index]: update(current[index] || []) })); setSaved(false); }} />
               </div>
             </section>
           ))}
+          {ftmEvent && <button type="button" onClick={addFtmMoment} className="flex items-center gap-2 px-3 py-2 bg-white border border-dashed border-slate-400 hover:bg-slate-50 text-slate-700 rounded-lg text-sm font-medium"><Plus size={16} /> Aggiungi momento</button>}
           <div className="flex flex-wrap items-center gap-3">
-            <button type="submit" disabled={saving} className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg font-medium disabled:opacity-70"><Save size={18} />{saving ? 'Salvataggio...' : 'Salva musicisti e compensi'}</button>
+            <button type="submit" disabled={saving} className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg font-medium disabled:opacity-70"><Save size={18} />{saving ? 'Salvataggio...' : 'Salva ora'}</button>
             {!ftmEvent && <button type="button" onClick={reloadFromQuote} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-medium">Ricarica dal preventivo</button>}
           </div>
-          {saved && !dirty && <p role="status" className="text-sm text-emerald-700">Modifiche salvate.</p>}
+          <p role="status" className={`text-sm ${saveError ? 'text-red-700' : 'text-emerald-700'}`}>
+            {saveError ? `Salvataggio non riuscito: ${saveError}` : saving ? 'Salvataggio in corso...' : dirty ? 'Modifiche non ancora salvate: salvataggio automatico tra un istante.' : saved ? 'Modifiche salvate.' : ''}
+          </p>
         </form>
       </div>
     </div>
@@ -5041,7 +5111,7 @@ export default function App() {
 
   const selectedFtmEvent = selectedEventGroupId ? ftmEvents.find(event => getFtmGroupId(event) === selectedEventGroupId) : null;
   const selectedEventQuote = selectedFtmEvent
-    ? getFtmEventQuote(selectedFtmEvent)
+    ? getFtmEventQuote(selectedFtmEvent, eventLineups[selectedEventGroupId])
     : selectedEventGroupId
       ? getEventOverviewQuote(quotes.filter(quote => getQuoteGroupId(quote) === selectedEventGroupId))
       : null;

@@ -1,4 +1,4 @@
-import { getEventMoments, getMomentLineups } from './eventLineup.js';
+import { getEventMoments, getEventSections, getMomentLineups } from './eventLineup.js';
 import { calculateQuote, roundPrice } from './quoteCalc.js';
 import { getOrarioComplessivo, hasSetupContent } from './quoteProgram.js';
 import { getEventDate } from './quoteVersions.js';
@@ -21,10 +21,35 @@ function getMomentLines(quote) {
   });
 }
 
-// Musicisti coinvolti in almeno un momento, senza ripetizioni e senza compensi
-function getFormationNames(quote, lineup) {
-  const names = Object.values(getMomentLineups(quote, lineup)).flat().map(({ nome }) => nome.trim()).filter(Boolean);
-  return [...new Set(names)];
+// Strumenti di un momento, ciascuno con i musicisti che lo suonano (uno o più); chi non ha strumento finisce sotto "Strumento da definire"
+function groupByInstrument(rows) {
+  const instruments = new Map();
+  const add = (name, musician) => {
+    if (!instruments.has(name)) instruments.set(name, []);
+    if (musician && !instruments.get(name).includes(musician)) instruments.get(name).push(musician);
+  };
+  for (const { nome, strumenti } of rows) {
+    const musician = nome.trim();
+    if (!strumenti.length) { if (musician) add('Strumento da definire', musician); continue; }
+    strumenti.forEach(strumento => add(strumento, musician));
+  }
+  return [...instruments].map(([name, musicians]) => ({ name, musicians }));
+}
+
+// Programma dell'evento per il riepilogo: per ogni momento gli strumenti con i loro musicisti, senza compensi.
+// Un evento senza momenti ha una sezione unica, mostrata solo se ha musicisti.
+function getProgram(quote, lineup) {
+  const fd = quote.formData || {};
+  const lineups = getMomentLineups(quote, lineup);
+  const hasMoments = getEventMoments(quote).length > 0;
+  const program = getEventSections(quote)
+    .map(({ index, titolo, inizio, fine }) => ({
+      title: hasMoments ? [titolo, formatTimes({ inizio, fine }) && `(${formatTimes({ inizio, fine })})`].filter(Boolean).join(' ') : '',
+      instruments: groupByInstrument(lineups[index]),
+    }))
+    .filter(({ instruments }) => hasMoments || instruments.length);
+  if (Number(fd.costoDj) > 0) program.push({ title: 'DJ set', instruments: [] });
+  return program;
 }
 
 // Riga riepilogativa di un evento; non include i compensi dei musicisti
@@ -41,8 +66,7 @@ export function getEventSummary(quote, lineup) {
     frontman: contract.nomeFrontman || fd.nomeFrontman || 'Da definire',
     type: EVENT_TYPE_ABBREVIATIONS[quote.type] || quote.type || 'Da definire',
     moments: getMomentLines(quote),
-    service: [...getMomentLines(quote), ...(Number(fd.costoDj) > 0 ? ['DJ set'] : [])],
-    formation: getFormationNames(quote, lineup),
+    program: getProgram(quote, lineup),
   };
 }
 
@@ -97,15 +121,14 @@ export function getEventOverview(quote) {
 export const FTM_GROUP_PREFIX = 'ftm-';
 export const getFtmGroupId = event => `${FTM_GROUP_PREFIX}${event.event_ref}`;
 
-const toHourMinute = value => String(value || '').slice(0, 5);
-
-// Un evento FixTheMusic non ha preventivo: lo si presenta come un evento con un solo momento (la fascia oraria della richiesta),
-// così la scheda evento e l'editor di musicisti e compensi funzionano come per gli altri eventi
-export function getFtmEventQuote(event) {
+// Un evento FixTheMusic non ha preventivo né momenti: i momenti si scrivono a mano nel gestionale
+// (salvati con la formazione, in momentiEvento) e da qui in poi l'evento si tratta come gli altri
+export function getFtmEventQuote(event, lineup) {
+  const momentiEvento = lineup && !Array.isArray(lineup) ? lineup.momentiEvento : null;
   return {
     client: event.enquiry_client_name || '',
     location: event.enquiry_location || '',
-    formData: { momenti: [{ titolo: 'Evento', inizio: toHourMinute(event.enquiry_from), fine: toHourMinute(event.enquiry_to) }] },
+    formData: { momenti: momentiEvento || [] },
   };
 }
 
@@ -130,5 +153,20 @@ export function getFtmEventPrices(event) {
     remainderMethod: REMAINDER_METHODS[invoice.remainder_payment_method] || invoice.remainder_payment_method || '',
     status: INVOICE_STATUSES[status.toLowerCase()] || status,
     dueDate: invoice.due_date || '',
+  };
+}
+
+// Riepilogo di un evento FixTheMusic: sempre confermato, senza tipo né frontman
+export function getFtmEventSummary(event, lineup) {
+  const quote = getFtmEventQuote(event, lineup);
+  return {
+    date: event.enquiry_date ? event.enquiry_date.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$3/$2/$1') : 'Da definire',
+    client: event.enquiry_client_name || 'Cliente da definire',
+    location: event.enquiry_location || 'Da definire',
+    confirmed: true,
+    frontman: 'Da definire',
+    type: 'Da definire',
+    moments: getMomentLines(quote),
+    program: getProgram(quote, lineup),
   };
 }

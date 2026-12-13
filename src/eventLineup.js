@@ -59,6 +59,7 @@ export function getMomentLineups(quote, savedLineup, moments = getEventSections(
   return Object.fromEntries(moments.map(({ index }) => [index, toMusicianRows(saved[index] ?? fallback)]));
 }
 
-export function serializeMomentLineups(byMoment) {
-  return { momenti: byMoment };
+// momentiEvento: solo per gli eventi senza preventivo (Fix The Music), i cui momenti si scrivono a mano
+export function serializeMomentLineups(byMoment, momentiEvento) {
+  return momentiEvento ? { momenti: byMoment, momentiEvento } : { momenti: byMoment };
 }

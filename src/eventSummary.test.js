@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { getEventSections, getMomentLineups } from './eventLineup.js';
-import { getEventOverview, getEventPrices, getEventSummary, getFtmEventPrices, getFtmEventQuote, getFtmGroupId } from './eventSummary.js';
+import { getEventOverview, getEventPrices, getEventSummary, getFtmEventPrices, getFtmEventSummary, getFtmGroupId } from './eventSummary.js';
 
 test('il riepilogo evento non espone i compensi dei musicisti', () => {
   const summary = getEventSummary({
@@ -23,8 +22,7 @@ test('il riepilogo evento non espone i compensi dei musicisti', () => {
     frontman: 'Joe Valentino',
     type: 'Da definire',
     moments: [],
-    service: [],
-    formation: ['Anna'],
+    program: [{ title: '', instruments: [{ name: 'Sax tenore', musicians: ['Anna'] }] }],
   });
   assert.ok(!JSON.stringify(summary).includes('250'));
 });
@@ -96,7 +94,7 @@ test('senza contratto i prezzi sono quelli salvati nel preventivo; un contratto 
   assert.deepEqual(getEventPrices(quote), { source: 'quote', final: 2000, gross: 3300, net: 2100 });
 });
 
-test('servizio: momenti più DJ set se previsto; formazione: nomi dei musicisti senza ripetizioni né compensi', () => {
+test('programma: per ogni momento gli strumenti con i musicisti, più DJ set se previsto, senza compensi', () => {
   const quote = {
     formData: {
       costoDj: 200,
@@ -104,23 +102,48 @@ test('servizio: momenti più DJ set se previsto; formazione: nomi dei musicisti 
       formazioneStrumenti: [{ strumento: 'Arpa', musicisti: ['Luca'] }],
     },
   };
-  assert.deepEqual(getEventSummary(quote).service, ['Cena (20:00–22:00)', 'Festa', 'DJ set']);
-  assert.deepEqual(getEventSummary(quote).formation, ['Luca']);
+  assert.deepEqual(getEventSummary(quote).program, [
+    { title: 'Cena (20:00–22:00)', instruments: [{ name: 'Arpa', musicians: ['Luca'] }] },
+    { title: 'Festa', instruments: [{ name: 'Arpa', musicians: ['Luca'] }] },
+    { title: 'DJ set', instruments: [] },
+  ]);
   const lineup = { momenti: {
-    0: [{ nome: 'Anna', strumenti: ['Sax tenore'], compenso: '250' }, { nome: '', strumenti: ['Arpa'], compenso: '' }],
-    1: [{ nome: ' Anna ', strumenti: ['Voce'], compenso: '100' }, { nome: 'Marco', strumenti: ['Tromba'], compenso: '' }],
+    0: [
+      { nome: 'Anna', strumenti: ['Sax tenore', 'Voce'], compenso: '250' },
+      { nome: 'Piero', strumenti: ['Sax tenore'], compenso: '' },
+      { nome: '', strumenti: ['Arpa'], compenso: '' },
+      { nome: 'Marco', strumenti: [], compenso: '' },
+    ],
+    1: [],
   } };
   const summary = getEventSummary(quote, lineup);
-  assert.deepEqual(summary.formation, ['Anna', 'Marco']);
+  assert.deepEqual(summary.program[0], {
+    title: 'Cena (20:00–22:00)',
+    instruments: [
+      { name: 'Sax tenore', musicians: ['Anna', 'Piero'] },
+      { name: 'Voce', musicians: ['Anna'] },
+      { name: 'Arpa', musicians: [] },
+      { name: 'Strumento da definire', musicians: ['Marco'] },
+    ],
+  });
+  assert.deepEqual(summary.program[1], { title: 'Festa', instruments: [] });
   assert.ok(!JSON.stringify(summary).includes('250'));
-  assert.deepEqual(getEventSummary({ formData: { costoDj: 0 } }).service, []);
+  assert.deepEqual(getEventSummary({ formData: { costoDj: 0 } }).program, []);
 });
 
-test('un evento FixTheMusic diventa un evento con un solo momento', () => {
-  const quote = getFtmEventQuote({ event_ref: 'abc', enquiry_client_name: 'Verdi', enquiry_location: 'Roma', enquiry_from: '19:30:00', enquiry_to: '23:00:00' });
-  assert.equal(getFtmGroupId({ event_ref: 'abc' }), 'ftm-abc');
-  assert.deepEqual(getEventSections(quote), [{ index: 0, titolo: 'Evento', inizio: '19:30', fine: '23:00' }]);
-  assert.deepEqual(getMomentLineups(quote, undefined), { 0: [] });
+test('un evento FixTheMusic usa i momenti scritti a mano e si riepiloga come gli altri', () => {
+  const event = { event_ref: 'abc', enquiry_date: '2027-05-01', enquiry_client_name: 'Verdi', enquiry_location: 'Roma' };
+  assert.equal(getFtmGroupId(event), 'ftm-abc');
+  assert.deepEqual(getFtmEventSummary(event).program, []);
+  const lineup = {
+    momentiEvento: [{ titolo: 'Cena', inizio: '20:00', fine: '22:00' }],
+    momenti: { 0: [{ nome: 'Anna', strumenti: ['Voce'], compenso: '100' }] },
+  };
+  assert.deepEqual(getFtmEventSummary(event, lineup), {
+    date: '01/05/2027', client: 'Verdi', location: 'Roma', confirmed: true, frontman: 'Da definire', type: 'Da definire',
+    moments: ['Cena (20:00–22:00)'],
+    program: [{ title: 'Cena (20:00–22:00)', instruments: [{ name: 'Voce', musicians: ['Anna'] }] }],
+  });
 });
 
 test('i prezzi FixTheMusic vengono dalla fattura, null senza fattura', () => {
