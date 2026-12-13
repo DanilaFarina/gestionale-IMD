@@ -93,3 +93,42 @@ export function getEventOverview(quote) {
     distance: fd.usaTrasferta && n(fd.distanzaKm) > 0 ? { km: n(fd.distanzaKm), roundTrip: Boolean(fd.andataRitorno) } : null,
   };
 }
+
+export const FTM_GROUP_PREFIX = 'ftm-';
+export const getFtmGroupId = event => `${FTM_GROUP_PREFIX}${event.event_ref}`;
+
+const toHourMinute = value => String(value || '').slice(0, 5);
+
+// Un evento FixTheMusic non ha preventivo: lo si presenta come un evento con un solo momento (la fascia oraria della richiesta),
+// così la scheda evento e l'editor di musicisti e compensi funzionano come per gli altri eventi
+export function getFtmEventQuote(event) {
+  return {
+    client: event.enquiry_client_name || '',
+    location: event.enquiry_location || '',
+    formData: { momenti: [{ titolo: 'Evento', inizio: toHourMinute(event.enquiry_from), fine: toHourMinute(event.enquiry_to) }] },
+  };
+}
+
+const REMAINDER_METHODS = { ST: 'Online (carta)', BT: 'Bonifico', CA: 'Contanti' };
+const INVOICE_STATUSES = { paid: 'Pagata', deposit_paid: 'Acconto pagato', unpaid: 'Da pagare', pending: 'Da pagare' };
+
+// Prezzi inseriti su FixTheMusic (fattura dell'evento); null se non è ancora stata creata
+export function getFtmEventPrices(event) {
+  const invoice = event.invoice;
+  if (!invoice) return null;
+  const money = value => (value === null || value === undefined || value === '' || Number.isNaN(Number(value))) ? null : Number(value);
+  const status = invoice.status ? String(invoice.status) : '';
+  return {
+    currency: invoice.currency || 'EUR',
+    total: money(invoice.amount),
+    bandFee: money(invoice.band_fee),
+    bookingFee: money(invoice.booking_fee),
+    bandNetFee: money(invoice.band_net_fee),
+    bandPaid: money(invoice.band_paid_amount),
+    deposit: money(invoice.deposit_amount),
+    depositPercentage: money(invoice.deposit_percentage),
+    remainderMethod: REMAINDER_METHODS[invoice.remainder_payment_method] || invoice.remainder_payment_method || '',
+    status: INVOICE_STATUSES[status.toLowerCase()] || status,
+    dueDate: invoice.due_date || '',
+  };
+}

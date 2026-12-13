@@ -17,7 +17,7 @@ import garamondExtrabold from '@fontsource/eb-garamond/files/eb-garamond-latin-8
 import garamondItalic from '@fontsource/eb-garamond/files/eb-garamond-latin-400-italic.woff';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { getEventDate, getEventOverviewQuote, getGroupLastActivity, getNextQuoteVersion, getQuoteLastActivity, getQuoteGroupId, getQuoteVersion, pickGroupRepresentative } from './quoteVersions';
-import { getEventOverview, getEventSummary } from './eventSummary';
+import { getEventOverview, getEventSummary, getFtmEventPrices, getFtmEventQuote, getFtmGroupId } from './eventSummary';
 import { getEventSections, getMomentLineups, serializeMomentLineups } from './eventLineup';
 import { calculateQuote, roundPrice } from './quoteCalc';
 import { getOrarioComplessivo, hasMomentContent, hasSetupContent } from './quoteProgram';
@@ -184,7 +184,8 @@ const FRONTMAN_OPTIONS = [
   'Todo Modo'
 ];
 
-function SearchableSelect({ value, onChange, options, label, placeholder = 'Seleziona', className = '' }) {
+// allowCustom: se il testo scritto non è in elenco, si può usare comunque come valore libero
+function SearchableSelect({ value, onChange, options, label, placeholder = 'Seleziona', className = '', allowCustom = false }) {
   const [query, setQuery] = useState(null);
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef(null);
@@ -192,10 +193,13 @@ function SearchableSelect({ value, onChange, options, label, placeholder = 'Sele
   const selected = options.find(option => String(option.value) === String(value));
   const available = selected || value === '' || value == null
     ? options
-    : [{ value, label: `${value} (valore precedente)` }, ...options];
-  const filtered = query === null ? [] : available.filter(option =>
+    : [{ value, label: allowCustom ? String(value) : `${value} (valore precedente)` }, ...options];
+  const matches = query === null ? [] : available.filter(option =>
     option.label.toLocaleLowerCase('it-IT').includes(query.toLocaleLowerCase('it-IT'))
   );
+  const customText = query === null ? '' : query.trim();
+  const canUseCustom = allowCustom && customText && !available.some(option => option.label.toLocaleLowerCase('it-IT') === customText.toLocaleLowerCase('it-IT'));
+  const filtered = canUseCustom ? [...matches, { value: customText, label: `Usa "${customText}"` }] : matches;
   const active = Math.min(activeIndex, filtered.length - 1);
   const choose = (option) => {
     onChange(String(option.value));
@@ -263,12 +267,12 @@ function FormationEditor({ gruppi, onChange }) {
       {gruppi.map((gruppo, i) => (
         <div key={i} className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
           <div className="flex items-center gap-2">
-            <SearchableSelect className="flex-1" label={`Strumento ${i + 1}`} placeholder="Seleziona uno strumento" value={gruppo.strumento} onChange={value => updateGroup(i, item => ({ ...item, strumento: value }))} options={[{ value: '', label: 'Strumento da scegliere' }, ...STRUMENTI.map(value => ({ value, label: value }))]} />
+            <SearchableSelect className="flex-1" allowCustom label={`Strumento ${i + 1}`} placeholder="Seleziona uno strumento" value={gruppo.strumento} onChange={value => updateGroup(i, item => ({ ...item, strumento: value }))} options={[{ value: '', label: 'Strumento da scegliere' }, ...STRUMENTI.map(value => ({ value, label: value }))]} />
             <button type="button" onClick={() => onChange(current => current.filter((_, index) => index !== i))} title="Rimuovi strumento" aria-label={`Rimuovi strumento ${i + 1}`} className="p-2 text-red-600 hover:bg-red-100 rounded-lg"><XCircle size={18} /></button>
           </div>
           {gruppo.musicisti.map((nome, j) => (
             <div key={j} className="flex flex-wrap items-center gap-2">
-              <SearchableSelect className="flex-1 min-w-48" label={`Musicista ${j + 1}, strumento ${i + 1}`} placeholder="Seleziona un musicista" value={nome} onChange={value => updateGroup(i, item => ({ ...item, musicisti: item.musicisti.map((name, index) => index === j ? value : name) }))} options={[{ value: '', label: 'Musicista da scegliere' }, ...MUSICISTI.map(value => ({ value, label: value }))]} />
+              <SearchableSelect className="flex-1 min-w-48" allowCustom label={`Musicista ${j + 1}, strumento ${i + 1}`} placeholder="Seleziona un musicista" value={nome} onChange={value => updateGroup(i, item => ({ ...item, musicisti: item.musicisti.map((name, index) => index === j ? value : name) }))} options={[{ value: '', label: 'Musicista da scegliere' }, ...MUSICISTI.map(value => ({ value, label: value }))]} />
               <button type="button" onClick={() => updateGroup(i, item => ({ ...item, musicisti: item.musicisti.filter((_, index) => index !== j) }))} title="Rimuovi musicista" aria-label={`Rimuovi musicista ${j + 1}, strumento ${i + 1}`} className="p-2 text-red-600 hover:bg-red-100 rounded-lg"><XCircle size={18} /></button>
             </div>
           ))}
@@ -441,9 +445,10 @@ const formatIsoDate = value => {
   return year && month && day ? `${day}/${month}/${year}` : 'Da definire';
 };
 
-// Evento prenotato su FixTheMusic (tabella ftm_events): sempre confermato, senza frontman né formazione
+// Evento prenotato su FixTheMusic (tabella ftm_events): sempre confermato, senza frontman; si apre come gli altri per aggiungere i musicisti
 const getFtmEventRow = event => ({
-  key: `ftm-${event.event_ref}`,
+  key: getFtmGroupId(event),
+  groupId: getFtmGroupId(event),
   isoDate: event.enquiry_date || '',
   date: formatIsoDate(event.enquiry_date),
   client: event.enquiry_client_name || 'Cliente da definire',
@@ -524,7 +529,7 @@ function EventManagement({ quotes, lineups, ftmEvents, onRefreshFtmEvents, onBac
     <div className="space-y-6 animate-in fade-in duration-300">
       <div className="flex items-center gap-4">
         <button type="button" onClick={onBack} title="Torna alla home" aria-label="Torna alla home" className="p-2 hover:bg-slate-200 rounded-full transition-colors"><ArrowLeft size={22} className="text-slate-600" /></button>
-        <div className="flex-1"><h1 className="text-2xl font-bold tracking-tight text-slate-900">Gestionale eventi</h1><p className="text-slate-500 text-sm mt-0.5">Eventi in ordine di data. Clicca una riga per modificare musicisti e compensi: le modifiche non cambiano preventivi e contratti. Gli eventi Fix The Music prenotati non hanno scheda.</p></div>
+        <div className="flex-1"><h1 className="text-2xl font-bold tracking-tight text-slate-900">Gestionale eventi</h1><p className="text-slate-500 text-sm mt-0.5">Eventi in ordine di data. Clicca una riga per modificare musicisti e compensi: le modifiche non cambiano preventivi e contratti. Per gli eventi Fix The Music vedi anche i prezzi inseriti sul sito.</p></div>
         <button type="button" onClick={downloadPdf} disabled={!pdfRows.length || pdfGenerating} className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg font-medium disabled:opacity-60"><Download size={18} />{pdfGenerating ? 'Generazione...' : 'Scarica PDF'}</button>
       </div>
       <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
@@ -603,6 +608,49 @@ function SummaryItem({ icon: Icon, label, children }) {
   );
 }
 
+const formatMoney = value => value === null ? '—' : formatPrice(value);
+
+// Riepilogo di un evento FixTheMusic: richiesta e prezzi della fattura inserita su FixTheMusic
+function FtmEventOverview({ event }) {
+  const prices = getFtmEventPrices(event);
+  const times = event.enquiry_from && event.enquiry_to ? `${event.enquiry_from.slice(0, 5)} – ${event.enquiry_to.slice(0, 5)}` : '';
+  return (
+    <section aria-label="Riepilogo evento Fix The Music" className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-3">
+      <h2 className="font-semibold text-slate-800">Riepilogo Fix The Music</h2>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <SummaryItem icon={Wallet} label="Prezzi su Fix The Music">
+          {prices ? (
+            <>
+              <p>Totale cliente: <span className="font-bold">{formatMoney(prices.total)}</span></p>
+              <p>Cachet band: <span className="font-bold">{formatMoney(prices.bandFee)}</span></p>
+              <p>Commissione Fix The Music: <span className="font-bold">{formatMoney(prices.bookingFee)}</span></p>
+              {prices.bandNetFee !== null && <p>Netto band: <span className="font-bold">{formatMoney(prices.bandNetFee)}</span></p>}
+            </>
+          ) : <p className="text-slate-500">Nessun prezzo inserito su Fix The Music. Aggiorna gli eventi dalla lista.</p>}
+        </SummaryItem>
+        {prices && (
+          <SummaryItem icon={Wallet} label="Pagamenti">
+            {prices.status && <p>Fattura: {prices.status}</p>}
+            <p>Acconto: {prices.deposit === null ? '—' : `${formatMoney(prices.deposit)}${prices.depositPercentage !== null ? ` (${prices.depositPercentage}%)` : ''}`}</p>
+            {prices.remainderMethod && <p>Saldo: {prices.remainderMethod}</p>}
+            {prices.bandPaid !== null && <p>Già pagato alla band: {formatMoney(prices.bandPaid)}</p>}
+            {prices.dueDate && <p>Scadenza: {formatIsoDate(prices.dueDate)}</p>}
+          </SummaryItem>
+        )}
+        <SummaryItem icon={Clock} label="Data e orari">
+          <p>{formatIsoDate(event.enquiry_date)}</p>
+          <p>{times || 'Orario da definire'}</p>
+          {event.enquiry_performance_length && <p>Durata: {event.enquiry_performance_length}</p>}
+        </SummaryItem>
+        <SummaryItem icon={MapPin} label="Luogo">
+          <p>{event.enquiry_location || 'Da definire'}</p>
+        </SummaryItem>
+      </div>
+      {event.enquiry_requirements && <p className="whitespace-pre-line rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700"><span className="font-semibold">Richieste del cliente: </span>{event.enquiry_requirements}</p>}
+    </section>
+  );
+}
+
 function EventOverview({ overview }) {
   const { prices, commissions, times, expenses, distance } = overview;
   const { accommodation, cars, travelCost } = expenses;
@@ -651,7 +699,7 @@ function MomentLineupEditor({ rows, onChange }) {
       {rows.map((row, i) => (
         <div key={i} className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3">
           <div className="flex flex-wrap items-center gap-2">
-            <SearchableSelect className="flex-1 min-w-48" label={`Musicista ${i + 1}`} placeholder="Seleziona un musicista" value={row.nome} onChange={value => updateRow(i, item => ({ ...item, nome: value }))} options={[{ value: '', label: 'Musicista da scegliere' }, ...MUSICISTI.map(value => ({ value, label: value }))]} />
+            <SearchableSelect className="flex-1 min-w-48" allowCustom label={`Musicista ${i + 1}`} placeholder="Seleziona un musicista" value={row.nome} onChange={value => updateRow(i, item => ({ ...item, nome: value }))} options={[{ value: '', label: 'Musicista da scegliere' }, ...MUSICISTI.map(value => ({ value, label: value }))]} />
             <input type="number" min="0" step="0.01" aria-label={`Compenso musicista ${i + 1}`} value={row.compenso ?? ''} onChange={event => { const value = event.target.value; updateRow(i, item => ({ ...item, compenso: value })); }} placeholder="Compenso €" className="w-32 px-3 py-2 border border-slate-300 rounded-lg text-sm focus:ring-blue-500 focus:border-blue-500" />
             <button type="button" onClick={() => onChange(current => current.filter((_, index) => index !== i))} title="Rimuovi musicista" aria-label={`Rimuovi musicista ${i + 1}`} className="p-2 text-red-600 hover:bg-red-100 rounded-lg"><XCircle size={18} /></button>
           </div>
@@ -662,7 +710,7 @@ function MomentLineupEditor({ rows, onChange }) {
                 <button type="button" onClick={() => updateRow(i, item => ({ ...item, strumenti: item.strumenti.filter(name => name !== strumento) }))} title="Rimuovi strumento" aria-label={`Rimuovi ${strumento} da musicista ${i + 1}`} className="rounded-full p-0.5 hover:bg-blue-200"><XCircle size={14} /></button>
               </span>
             ))}
-            <SearchableSelect className="w-56" label={`Aggiungi strumento a musicista ${i + 1}`} placeholder="+ Aggiungi strumento" value="" onChange={value => updateRow(i, item => item.strumenti.includes(value) ? item : { ...item, strumenti: [...item.strumenti, value] })} options={STRUMENTI.filter(value => !row.strumenti.includes(value)).map(value => ({ value, label: value }))} />
+            <SearchableSelect className="w-56" allowCustom label={`Aggiungi strumento a musicista ${i + 1}`} placeholder="+ Aggiungi strumento" value="" onChange={value => updateRow(i, item => item.strumenti.includes(value) ? item : { ...item, strumenti: [...item.strumenti, value] })} options={STRUMENTI.filter(value => !row.strumenti.includes(value)).map(value => ({ value, label: value }))} />
           </div>
         </div>
       ))}
@@ -672,9 +720,8 @@ function MomentLineupEditor({ rows, onChange }) {
 }
 
 // Formazione e compensi dell'evento, per momento: si salvano a parte (event_lineups), mai nel preventivo
-function EventDetail({ quote, lineup, onBack, onSave }) {
+function EventDetail({ quote, ftmEvent, lineup, onBack, onSave }) {
   const sections = getEventSections(quote);
-  const overview = getEventOverview(quote);
   const [byMoment, setByMoment] = useState(() => getMomentLineups(quote, lineup, sections));
   const [savedByMoment, setSavedByMoment] = useState(() => JSON.stringify(getMomentLineups(quote, lineup, sections)));
   const [saving, setSaving] = useState(false);
@@ -715,11 +762,11 @@ function EventDetail({ quote, lineup, onBack, onSave }) {
         </div>
       </div>
       <div className="max-w-4xl space-y-6">
-        <EventOverview overview={overview} />
+        {ftmEvent ? <FtmEventOverview event={ftmEvent} /> : <EventOverview overview={getEventOverview(quote)} />}
         <form onSubmit={save} className="space-y-4">
           <div>
             <h2 className="font-semibold text-slate-800">Musicisti e compensi per momento</h2>
-            <p className="text-sm text-slate-500 mt-1">{lineup ? 'Formazione salvata nel gestionale eventi.' : 'Precompilata dal preventivo.'} Le modifiche restano qui: preventivo e contratto non cambiano.</p>
+            <p className="text-sm text-slate-500 mt-1">{lineup ? 'Formazione salvata nel gestionale eventi.' : ftmEvent ? 'Nessun musicista inserito.' : 'Precompilata dal preventivo.'} {ftmEvent ? 'Le modifiche restano nel gestionale: non vengono inviate a Fix The Music.' : 'Le modifiche restano qui: preventivo e contratto non cambiano.'}</p>
           </div>
           {sections.map(({ index, titolo, inizio, fine }) => (
             <section key={index} aria-labelledby={`momento-${index}`} className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
@@ -734,7 +781,7 @@ function EventDetail({ quote, lineup, onBack, onSave }) {
           ))}
           <div className="flex flex-wrap items-center gap-3">
             <button type="submit" disabled={saving} className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-lg font-medium disabled:opacity-70"><Save size={18} />{saving ? 'Salvataggio...' : 'Salva musicisti e compensi'}</button>
-            <button type="button" onClick={reloadFromQuote} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-medium">Ricarica dal preventivo</button>
+            {!ftmEvent && <button type="button" onClick={reloadFromQuote} className="px-4 py-2 rounded-lg border border-slate-300 text-slate-700 hover:bg-slate-50 text-sm font-medium">Ricarica dal preventivo</button>}
           </div>
           {saved && !dirty && <p role="status" className="text-sm text-emerald-700">Modifiche salvate.</p>}
         </form>
@@ -4986,9 +5033,12 @@ export default function App() {
     setQuotes(current => current.map(item => item.id === quoteId ? updatedQuote : item));
   };
 
-  const selectedEventQuote = selectedEventGroupId
-    ? getEventOverviewQuote(quotes.filter(quote => getQuoteGroupId(quote) === selectedEventGroupId))
-    : null;
+  const selectedFtmEvent = selectedEventGroupId ? ftmEvents.find(event => getFtmGroupId(event) === selectedEventGroupId) : null;
+  const selectedEventQuote = selectedFtmEvent
+    ? getFtmEventQuote(selectedFtmEvent)
+    : selectedEventGroupId
+      ? getEventOverviewQuote(quotes.filter(quote => getQuoteGroupId(quote) === selectedEventGroupId))
+      : null;
 
   // Schermata di caricamento iniziale / login
   if (authLoading) {
@@ -5058,7 +5108,7 @@ export default function App() {
         ) : currentView === 'events' ? (
           <EventManagement quotes={quotes} lineups={eventLineups} ftmEvents={ftmEvents} onRefreshFtmEvents={import.meta.env.DEV || !supabase ? undefined : handleRefreshFtmEvents} onBack={() => setCurrentView('home')} onOpenEvent={groupId => { setSelectedEventGroupId(groupId); setCurrentView('event-detail'); }} />
         ) : currentView === 'event-detail' && selectedEventQuote ? (
-          <EventDetail key={selectedEventGroupId} quote={selectedEventQuote} lineup={eventLineups[selectedEventGroupId]} onSave={gruppi => handleSaveEventLineup(selectedEventGroupId, gruppi)} onBack={() => { setSelectedEventGroupId(null); setCurrentView('events'); }} />
+          <EventDetail key={selectedEventGroupId} quote={selectedEventQuote} ftmEvent={selectedFtmEvent} lineup={eventLineups[selectedEventGroupId]} onSave={gruppi => handleSaveEventLineup(selectedEventGroupId, gruppi)} onBack={() => { setSelectedEventGroupId(null); setCurrentView('events'); }} />
         ) : currentView === 'dashboard' ? (
           <Dashboard
             quotes={quotes}

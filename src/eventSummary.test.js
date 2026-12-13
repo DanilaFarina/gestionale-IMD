@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { getEventOverview, getEventPrices, getEventSummary } from './eventSummary.js';
+import { getEventSections, getMomentLineups } from './eventLineup.js';
+import { getEventOverview, getEventPrices, getEventSummary, getFtmEventPrices, getFtmEventQuote, getFtmGroupId } from './eventSummary.js';
 
 test('il riepilogo evento non espone i compensi dei musicisti', () => {
   const summary = getEventSummary({
@@ -113,4 +114,21 @@ test('servizio: momenti più DJ set se previsto; formazione: nomi dei musicisti 
   assert.deepEqual(summary.formation, ['Anna', 'Marco']);
   assert.ok(!JSON.stringify(summary).includes('250'));
   assert.deepEqual(getEventSummary({ formData: { costoDj: 0 } }).service, []);
+});
+
+test('un evento FixTheMusic diventa un evento con un solo momento', () => {
+  const quote = getFtmEventQuote({ event_ref: 'abc', enquiry_client_name: 'Verdi', enquiry_location: 'Roma', enquiry_from: '19:30:00', enquiry_to: '23:00:00' });
+  assert.equal(getFtmGroupId({ event_ref: 'abc' }), 'ftm-abc');
+  assert.deepEqual(getEventSections(quote), [{ index: 0, titolo: 'Evento', inizio: '19:30', fine: '23:00' }]);
+  assert.deepEqual(getMomentLineups(quote, undefined), { 0: [] });
+});
+
+test('i prezzi FixTheMusic vengono dalla fattura, null senza fattura', () => {
+  assert.equal(getFtmEventPrices({ invoice: null }), null);
+  assert.deepEqual(getFtmEventPrices({
+    invoice: { currency: 'EUR', amount: '1500.00', band_fee: '1300.00', booking_fee: '200.00', band_net_fee: null, deposit_amount: '300', deposit_percentage: 20, remainder_payment_method: 'CA', status: 'paid', due_date: '2027-05-01' },
+  }), {
+    currency: 'EUR', total: 1500, bandFee: 1300, bookingFee: 200, bandNetFee: null, bandPaid: null,
+    deposit: 300, depositPercentage: 20, remainderMethod: 'Contanti', status: 'Pagata', dueDate: '2027-05-01',
+  });
 });

@@ -30,6 +30,31 @@ async function ftmGet(path: string) {
   throw new Error('FixTheMusic: troppe richieste, riprova tra poco');
 }
 
+// Fatture dei tuoi eventi (qui ci sono i prezzi inseriti su FixTheMusic), una pagina da 100 alla volta
+async function listInvoices() {
+  const invoices: Record<string, unknown>[] = [];
+  for (let page = 1; ; page++) {
+    const batch = await ftmGet(`/invoices/?page_size=100&page=${page}`);
+    invoices.push(...batch);
+    if (batch.length < 100) return invoices;
+    await sleep(300);
+  }
+}
+
+const pickInvoice = (i: Record<string, unknown>) => ({
+  currency: i.currency,
+  amount: i.amount,
+  booking_fee: i.booking_fee,
+  band_fee: i.band_fee,
+  band_net_fee: i.band_net_fee,
+  band_paid_amount: i.band_paid_amount,
+  deposit_amount: i.deposit_amount,
+  deposit_percentage: i.deposit_percentage,
+  remainder_payment_method: i.remainder_payment_method,
+  status: i.status,
+  due_date: i.due_date,
+});
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405);
@@ -47,6 +72,8 @@ Deno.serve(async (req) => {
 
   try {
     const list = await ftmGet('/events/?booked_only=true&scope=future&page_size=200&order_by=2');
+    const invoices = new Map<string, ReturnType<typeof pickInvoice>>();
+    for (const invoice of await listInvoices()) invoices.set(String(invoice.event_ref), pickInvoice(invoice));
     const rows = [];
     for (const { event_ref } of list) {
       const d = await ftmGet(`/events/${event_ref}/`);
@@ -66,6 +93,7 @@ Deno.serve(async (req) => {
         enquiry_requirements: d.enquiry_requirements,
         enquiry_time_created: d.enquiry_time_created,
         band_confirmed_at: d.band_confirmed_at,
+        invoice: invoices.get(d.event_ref) ?? null,
         imported_at: new Date().toISOString(),
       });
       await sleep(300);
