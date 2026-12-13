@@ -21,22 +21,22 @@ function getMomentLines(quote) {
   });
 }
 
-// Strumenti di un momento, ciascuno con i musicisti che lo suonano (uno o più); chi non ha strumento finisce sotto "Strumento da definire"
-function groupByInstrument(rows) {
-  const instruments = new Map();
-  const add = (name, musician) => {
-    if (!instruments.has(name)) instruments.set(name, []);
-    if (musician && !instruments.get(name).includes(musician)) instruments.get(name).push(musician);
-  };
-  for (const { nome, strumenti } of rows) {
-    const musician = nome.trim();
-    if (!strumenti.length) { if (musician) add('Strumento da definire', musician); continue; }
-    strumenti.forEach(strumento => add(strumento, musician));
+const ROLE_LABELS = [['eventCoordinator', 'Event coordinator'], ['service', 'Service']];
+
+// Musicisti di un momento, ciascuno con ruoli e strumenti (anche event coordinator e service); gli strumenti senza musicista finiscono sotto "Da definire"
+function groupByMusician(rows) {
+  const musicians = new Map();
+  for (const row of rows) {
+    const name = row.nome.trim() || 'Da definire';
+    if (!musicians.has(name)) musicians.set(name, []);
+    const roles = musicians.get(name);
+    const labels = [...ROLE_LABELS.filter(([field]) => row[field]).map(([, label]) => label), ...row.strumenti];
+    for (const label of labels) if (!roles.includes(label)) roles.push(label);
   }
-  return [...instruments].map(([name, musicians]) => ({ name, musicians }));
+  return [...musicians].map(([name, roles]) => ({ name, roles }));
 }
 
-// Programma dell'evento per il riepilogo: per ogni momento gli strumenti con i loro musicisti, senza compensi.
+// Programma dell'evento per il riepilogo: per ogni momento i musicisti con ruoli e strumenti (event coordinator e service compresi), senza compensi.
 // Un evento senza momenti ha una sezione unica, mostrata solo se ha musicisti.
 function getProgram(quote, lineup) {
   const fd = quote.formData || {};
@@ -45,10 +45,10 @@ function getProgram(quote, lineup) {
   const program = getEventSections(quote)
     .map(({ index, titolo, inizio, fine }) => ({
       title: hasMoments ? [titolo, formatTimes({ inizio, fine }) && `(${formatTimes({ inizio, fine })})`].filter(Boolean).join(' ') : '',
-      instruments: groupByInstrument(lineups[index]),
+      musicians: groupByMusician(lineups[index]),
     }))
-    .filter(({ instruments }) => hasMoments || instruments.length);
-  if (Number(fd.costoDj) > 0) program.push({ title: 'DJ set', instruments: [] });
+    .filter(({ musicians }) => hasMoments || musicians.length);
+  if (Number(fd.costoDj) > 0) program.push({ title: 'DJ set', musicians: [] });
   return program;
 }
 

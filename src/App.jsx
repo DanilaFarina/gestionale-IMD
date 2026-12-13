@@ -396,8 +396,7 @@ const eventsPdfStyles = StyleSheet.create({
   row: { flexDirection: 'row', borderBottomWidth: 0.5, borderColor: '#cbd5e1' },
   cell: { padding: 5 },
   moment: { marginBottom: 4 },
-  instrument: { marginTop: 1 },
-  musician: { marginLeft: 8 },
+  instrument: { marginTop: 1, marginLeft: 8 },
   headerText: { fontWeight: 'bold', fontSize: 8, textTransform: 'uppercase' },
 });
 
@@ -406,22 +405,17 @@ const EVENTS_PDF_COLUMNS = [
   { key: 'location', label: 'Location', width: '20%' },
   { key: 'type', label: 'Tipo', width: '7%' },
   { key: 'status', label: 'Stato', width: '11%' },
-  { key: 'program', label: 'Servizio e formazione', width: '52%' },
+  { key: 'program', label: 'Musicisti', width: '52%' },
 ];
 
 function EventsSummaryPDF({ rows, generatedOn }) {
   const cellStyle = column => [eventsPdfStyles.cell, { width: column.width }];
   const [dateColumn, locationColumn, typeColumn, statusColumn, programColumn] = EVENTS_PDF_COLUMNS;
-  // Per ogni momento gli strumenti, e sotto ciascuno i musicisti che lo suonano
-  const program = items => items.length ? items.map(({ title, instruments }, i) => (
+  // Per ogni momento i musicisti su una riga, "Musicista: ruolo/strumento"
+  const program = items => items.length ? items.map(({ title, musicians }, i) => (
     <View key={i} style={eventsPdfStyles.moment}>
       {title && <Text style={{ fontWeight: 'bold' }}>{title}</Text>}
-      {instruments.map(({ name, musicians }) => (
-        <View key={name} style={eventsPdfStyles.instrument}>
-          <Text>{name}</Text>
-          {musicians.length ? musicians.map(musician => <Text key={musician} style={eventsPdfStyles.musician}>{musician}</Text>) : <Text style={[eventsPdfStyles.musician, { color: '#64748b' }]}>Da definire</Text>}
-        </View>
-      ))}
+      {musicians.length > 0 && <Text style={eventsPdfStyles.instrument}>{musicians.map(({ name, roles }) => roles.length ? `${name}: ${roles.join(', ')}` : name).join(' - ')}</Text>}
     </View>
   )) : <Text>Da definire</Text>;
 
