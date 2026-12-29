@@ -1,0 +1,47 @@
+name: Supabase backup
+
+on:
+  schedule:
+    - cron: "23 2 * * *"   # every day at 02:23 UTC
+  workflow_dispatch:        # lets you run it by hand
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    env:
+      DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+      BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+    steps:
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Check secrets
+        run: |
+          test -n "$DB_URL" || { echo "SUPABASE_DB_URL is missing"; exit 1; }
+          test -n "$BACKUP_PASSPHRASE" || { echo "BACKUP_PASSPHRASE is missing"; exit 1; }
+
+      - name: Dump database
+        run: |
+          mkdir backup
+          supabase db dump --db-url "$DB_URL" -f backup/roles.sql --role-only
+          supabase db dump --db-url "$DB_URL" -f backup/schema.sql
+          supabase db dump --db-url "$DB_URL" -f backup/data.sql --data-only --use-copy
+          test -s backup/schema.sql
+
+      - name: Compress and encrypt
+        run: |
+          tar -czf - backup | gpg --batch --pinentry-mode loopback --symmetric \
+            --cipher-algo AES256 --passphrase-fd 3 \
+            -o backup.tar.gz.gpg 3<<<"$BACKUP_PASSPHRASE"
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: supabase-backup-${{ github.run_id }}
+          path: backup.tar.gz.gpg
+          retention-days: 30
+          if-no-files-found: error
