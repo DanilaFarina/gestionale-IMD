@@ -16,6 +16,7 @@ import garamondBold from '@fontsource/eb-garamond/files/eb-garamond-latin-700-no
 import garamondExtrabold from '@fontsource/eb-garamond/files/eb-garamond-latin-800-normal.woff';
 import garamondItalic from '@fontsource/eb-garamond/files/eb-garamond-latin-400-italic.woff';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
+import { createQuoteId, createQuoteSaveSession, saveQuoteLocally, saveQuoteToDatabase } from './quoteStorage';
 import { getEventDate, getEventOverviewQuote, getGroupLastActivity, getNextQuoteVersion, getQuoteLastActivity, getQuoteGroupId, getQuoteVersion, pickGroupRepresentative } from './quoteVersions';
 import { getEventDeposit, getEventOverview, getEventPrices, getEventSummary, getFtmEventPrices, getFtmEventQuote, getFtmEventSummary, getFtmGroupId } from './eventSummary';
 import { buildPayoutSummary, getAgencyProfit, getPayoutTotal } from './eventPayouts';
@@ -1591,7 +1592,7 @@ function QuoteForm({ onCancel, onSave, onAutosave, initialData, isTemplate = fal
   const suppressSuggestRef = useRef(false);
   const [pdfGenerating, setPdfGenerating] = useState(false);
   const logoPngRef = useRef('');
-  const quoteIdRef = useRef(initialData?._editId || null);
+  const [quoteSaveSession] = useState(() => createQuoteSaveSession(initialData?._editId));
 
   // Stato dell'autosalvataggio del preventivo (debounce ~1.5s dopo l'ultima modifica)
   const [autosaveStatus, setAutosaveStatus] = useState('idle'); // idle | pending | saving | saved | error
@@ -1790,12 +1791,7 @@ function QuoteForm({ onCancel, onSave, onAutosave, initialData, isTemplate = fal
   const calc = useMemo(() => calculateQuote(formData), [formData]);
 
   const buildQuote = () => {
-    // L'id viene generato una sola volta e riusato (anche dall'autosalvataggio)
-    // cosi' da aggiornare sempre la stessa riga invece di crearne di nuove.
-    if (!quoteIdRef.current) {
-      quoteIdRef.current = formData._editId || `PRV-${Math.floor(Math.random() * 1000).toString().padStart(3, '0')}`;
-    }
-    const id = quoteIdRef.current;
+    const id = quoteSaveSession.id;
     const quoteGroupId = formData._quoteGroupId || id;
 
     return {
@@ -1822,12 +1818,12 @@ function QuoteForm({ onCancel, onSave, onAutosave, initialData, isTemplate = fal
     e.preventDefault();
     if(!formData.client) return alert("Inserisci almeno il nome del cliente!");
     if (autosaveTimeoutRef.current) clearTimeout(autosaveTimeoutRef.current);
-    onSave(buildQuote());
+    onSave(buildQuote(), quoteSaveSession);
   };
 
   // Autosalvataggio: ~1.5s dopo l'ultima modifica, salva silenziosamente senza
   // lasciare la pagina. Al primo cambiamento utile crea la riga su Supabase,
-  // poi continua ad aggiornare la stessa riga (vedi quoteIdRef in buildQuote).
+  // poi continua ad aggiornare la stessa riga nella sessione del modulo.
   useEffect(() => {
     if (!autosaveMountedRef.current) {
       autosaveMountedRef.current = true;
@@ -1843,7 +1839,7 @@ function QuoteForm({ onCancel, onSave, onAutosave, initialData, isTemplate = fal
     autosaveTimeoutRef.current = setTimeout(async () => {
       setAutosaveStatus('saving');
       try {
-        await onAutosave(buildQuote());
+        await onAutosave(buildQuote(), quoteSaveSession);
         setAutosaveStatus('saved');
       } catch (err) {
         console.error('Errore autosalvataggio preventivo:', err);
@@ -4997,7 +4993,7 @@ export default function App() {
 
     const duplicate = {
       ...quote,
-      id: `PRV-${Date.now().toString(36).toUpperCase()}`,
+      id: createQuoteId(),
       status: 'In attesa',
       formData: {
         ...quote.formData,
@@ -5008,7 +5004,13 @@ export default function App() {
     };
 
     if (import.meta.env.DEV) {
-      const updated = [...quotes, duplicate];
+      let updated;
+      try {
+        updated = saveQuoteLocally(devLoad(), duplicate, { create: true });
+      } catch (error) {
+        alert('Errore nella duplicazione: ' + error.message);
+        return;
+      }
       setQuotes(updated);
       devSave(updated);
       setSelectedQuote(duplicate);
@@ -5057,72 +5059,31 @@ export default function App() {
     setCurrentView('template');
   };
 
-  const handleSaveNewQuote = async (newQuote) => {
-    // Puo' gia' esistere una riga se l'autosalvataggio l'ha creata in precedenza:
-    // in tal caso aggiorniamo invece di inserire una seconda volta.
-    const exists = quotes.some(q => q.id === newQuote.id);
-    if (import.meta.env.DEV) {
-      const updated = exists
-        ? quotes.map(q => q.id === newQuote.id ? newQuote : q)
-        : [...quotes, newQuote];
-      setQuotes(updated); devSave(updated);
-      setCurrentView('dashboard'); return;
-    }
-    const { formData, ...rest } = newQuote;
-    const { error } = exists
-      ? await supabase.from('quotes').update({ ...rest, form_data: formData }).eq('id', newQuote.id)
-      : await supabase.from('quotes').insert({ ...rest, form_data: formData });
-    if (error) {
+  const handleAutosaveQuote = async (quote, session) => {
+    await session.save(quote, (candidate, options) => {
+      if (import.meta.env.DEV) {
+        devSave(saveQuoteLocally(devLoad(), candidate, options));
+        return;
+      }
+      return saveQuoteToDatabase(supabase, candidate, options);
+    });
+    setQuotes(current => current.some(item => item.id === quote.id)
+      ? current.map(item => item.id === quote.id ? quote : item)
+      : [...current, quote]);
+    scheduleCalendarSyncRefresh();
+  };
+
+  const handleSaveQuote = async (quote, session) => {
+    try {
+      await handleAutosaveQuote(quote, session);
+    } catch (error) {
       alert('Errore nel salvataggio: ' + error.message);
       return;
     }
     await fetchQuotes();
-    scheduleCalendarSyncRefresh();
-    setCurrentView('dashboard');
-  };
-
-  const handleUpdateQuote = async (updatedQuote) => {
-    if (import.meta.env.DEV) {
-      const updated = quotes.map(q => q.id === updatedQuote.id ? updatedQuote : q);
-      setQuotes(updated); devSave(updated);
-      setSelectedQuote(null); setCurrentView('dashboard'); return;
-    }
-    const { formData, ...rest } = updatedQuote;
-    const { error } = await supabase.from('quotes').update({ ...rest, form_data: formData }).eq('id', updatedQuote.id);
-    if (error) {
-      alert('Errore nell\'aggiornamento: ' + error.message);
-      return;
-    }
-    await fetchQuotes();
-    scheduleCalendarSyncRefresh();
     setSelectedQuote(null);
+    setTemplateData(null);
     setCurrentView('dashboard');
-  };
-
-  // Autosalvataggio silenzioso del preventivo: non naviga via e non mostra alert,
-  // crea la riga al primo cambiamento (insert) e poi la aggiorna (update).
-  const handleAutosaveQuote = async (autosavedQuote) => {
-    const exists = quotes.some(q => q.id === autosavedQuote.id);
-    if (import.meta.env.DEV) {
-      const updated = exists
-        ? quotes.map(q => q.id === autosavedQuote.id ? autosavedQuote : q)
-        : [...quotes, autosavedQuote];
-      setQuotes(updated);
-      devSave(updated);
-      return;
-    }
-    const { formData, ...rest } = autosavedQuote;
-    if (exists) {
-      const { error } = await supabase.from('quotes').update({ ...rest, form_data: formData }).eq('id', autosavedQuote.id);
-      if (error) throw error;
-    } else {
-      const { error } = await supabase.from('quotes').insert({ ...rest, form_data: formData });
-      if (error) throw error;
-    }
-    setQuotes(current => exists
-      ? current.map(q => q.id === autosavedQuote.id ? autosavedQuote : q)
-      : [...current, autosavedQuote]);
-    scheduleCalendarSyncRefresh();
   };
 
   const handlePrint = (quote) => {
@@ -5357,7 +5318,7 @@ export default function App() {
               setCurrentView('dashboard');
               setSelectedQuote(null);
             }}
-            onSave={handleUpdateQuote}
+            onSave={handleSaveQuote}
             onAutosave={handleAutosaveQuote}
             initialData={{ ...selectedQuote.formData, _editId: selectedQuote.id, _editStatus: selectedQuote.status }}
           />
@@ -5368,7 +5329,7 @@ export default function App() {
               setCurrentView('dashboard');
               setTemplateData(null);
             }}
-            onSave={(newQuote) => { setTemplateData(null); return handleSaveNewQuote(newQuote); }}
+            onSave={handleSaveQuote}
             onAutosave={handleAutosaveQuote}
             initialData={templateData}
             isTemplate
@@ -5376,7 +5337,7 @@ export default function App() {
         ) : (
           <QuoteForm
             onCancel={() => setCurrentView('dashboard')}
-            onSave={handleSaveNewQuote}
+            onSave={handleSaveQuote}
             onAutosave={handleAutosaveQuote}
           />
         )}
